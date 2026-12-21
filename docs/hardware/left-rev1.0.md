@@ -18,7 +18,9 @@ R3   K_18  K_19  K_20  K_24  K_21  K_23
 ```
 
 - 直付けのA相は `P0.24`、B相は `P0.22`、共通端子はGNDです。A/Bはプルアップ入力です。押し込みは `C6 → S1 → S2 → D106 → R2` です。
-- FPC版では直付けのA/BとC6をハイインピーダンスにします。J3の3番をLowにし、4番のプルアップ入力がLowなら押下です。[押し込み処理](../../source/corex-rmk-pair/right/src/encoder_fpc.rs) が5 msの安定を確認し、論理位置 `R2/C6` に送ります。
+- FPC版では直付けのA/BとC6をハイインピーダンスにします。J3の3番をLowにし、4番のプルアップ入力がLowなら押下です。[押し込み処理](../../source/corex-rmk-pair/right/src/encoder_fpc.rs) が5 msの安定を確認し、左基板の `R2/C6` として送信します。
+
+左右を合わせたRMKのキーマップでは、直付け・FPCとも左の押し込みは `R6/C6` です。右基板が[受信時](../../source/corex-rmk-upstream/rmk/src/split/driver.rs)に左の行番号へ[オフセット4](../../source/corex-rmk-pair/right/keyboard-raytac.toml#L230-L234)を加えます。
 
 ## モジュール端子
 
@@ -40,7 +42,9 @@ R3   K_18  K_19  K_20  K_24  K_21  K_23
 | トラックパッド | RESET | SCL | RDY | SDA |
 | FPC | B相 | A相 | 共通 | 押下 |
 
-J3とJ4の5番は基板上で3.3 Vです。FPCエンコーダーの5番はケーブル側で未接続です。トラックパッドはI²Cで通信し、RESETはLowにしてから入力に戻します。トラックボールのSDIOは送受信共用です。
+J3とJ4の5番は基板上で3.3 Vです。FPCエンコーダーの5番はケーブル側で未接続です。トラックパッドはI²Cで通信し、RESETはLowにしてから入力に戻します。
+
+左のトラックボールはPORT 2のみで、MOTIONは `P1.00` です。右でMOTIONに使う `P0.07` は、左ではD22の赤につながります。 [PAW3222の通信設定（nCS・SDIO）](README.md#paw3222)
 
 ## LEDと電池電圧
 

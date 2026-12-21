@@ -7,7 +7,7 @@
 
 左右ともCoreXで使う **v0.11.17は実機確認前**です。左右それぞれにv0.11.17を書き込むと、右側のUSB接続から左右のトラックボールとトラックパッドを個別に設定できます。エンコーダーの回転と押し込みはキーマップで変更します。
 
-[組み立てガイド](https://corex-studio.pages.dev/assembly) · [CoreX Studio](https://corex-studio.pages.dev/) · [Vial](https://vial.rocks/) · [初期配列](../keymaps/README.md)
+[組み立てガイド](https://corex-studio.pages.dev/assembly) · [CoreX Studio](https://corex-studio.pages.dev/) · [Vial](https://vial.rocks/) · [初期配列](../firmware/keymaps/README.md)
 
 
 

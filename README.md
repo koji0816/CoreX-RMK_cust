@@ -1,16 +1,16 @@
 # CoreX Rev1.1 · はんだ付けエンコーダー
 
-[全ブランチ](https://github.com/yuchamichami/CoreX-RMK/tree/main) · [基板のピン配置](docs/rev1.1.md) · [ビルド環境](BUILDING.md) · [配布UF2](https://github.com/yuchamichami/CoreX-RMK/tree/main/firmware/rev1.1)
+[全ブランチ](https://github.com/yuchamichami/CoreX-RMK/tree/main) · [基板のピン配置](docs/rev1.1.md) · [回路図](docs/hardware/right-rev1.1.md) · [ビルド環境](docs/BUILDING.md) · [配布UF2](https://github.com/yuchamichami/CoreX-RMK/tree/main/firmware/rev1.1)
 
-基板に直接はんだ付けしたエンコーダー用です。回転は基板定義のA/B端子、押し込みはキーマトリクスの列6から読みます。PORT 2のトラックボールと共通のため、出力名は `trackball` です。
+**PORT 2はトラックボール固定です。** PORT 1は使わず、直付けのA/B端子とキー行列のR2/C6を読みます。標準のトラックボール版と同じUF2です。
 
 ## 左右ともCoreXで使う場合
 
 ```sh
-./build-target.sh right
+./tools/build-target.sh right
 ```
 
-左側は [Rev1.0のはんだ付けエンコーダーブランチ](https://github.com/yuchamichami/CoreX-RMK/tree/codex/rev1.0/encoder-soldered) からビルドします。
+左側は [Rev1.0のはんだ付けエンコーダーブランチ](https://github.com/yuchamichami/CoreX-RMK/tree/rev1.0/encoder-soldered) からビルドします。
 
 引数を省略すると右用をビルドします。出力先は `build/firmware/` です。右用のファイル名は `CoreX-Right-rev1.1-v0.11.17-trackball.uf2` です。
 
@@ -21,4 +21,4 @@ v0.11.17は実機確認前です。左がCornix純正の場合は[純正左と�
 - [右の基板定義](source/corex-rmk-pair/right/keyboard-minew.toml) · [右の初期化](source/corex-rmk-pair/right/src/main.rs)
 - [左右通信](source/corex-rmk-upstream/rmk/src/split/modules.rs) · [右での受信処理](source/corex-rmk-pair/right/src/left_modules.rs)
 
-[テスト](BUILDING.md#テストの範囲) · [ライセンス](THIRD_PARTY_NOTICES.md)
+[テスト](docs/BUILDING.md#テストの範囲) · [ライセンス](licenses/THIRD_PARTY_NOTICES.md)

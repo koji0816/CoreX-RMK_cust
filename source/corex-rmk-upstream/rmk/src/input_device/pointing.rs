@@ -1,6 +1,8 @@
 //! Common functionality across pointing devices
 
 pub mod gesture;
+#[cfg(feature = "corex_p8")]
+pub mod trackpad;
 
 use embassy_time::{Duration, Instant, Timer};
 use embedded_hal::digital::InputPin;

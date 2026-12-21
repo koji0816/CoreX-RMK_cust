@@ -82,7 +82,7 @@ fn corex_pairing_key_bit(event: KeyboardEvent) -> u8 {
 /// Updated by `run_led_reader` whenever the host sends a SET_REPORT for LEDs;
 /// host services read it synchronously instead of subscribing to
 /// [`LedIndicatorEvent`](crate::event::LedIndicatorEvent).
-pub(crate) fn current_led_indicator() -> LedIndicator {
+pub fn current_led_indicator() -> LedIndicator {
     LedIndicator::from_bits(LOCK_LED_STATES.load(core::sync::atomic::Ordering::Relaxed))
 }
 
@@ -1894,6 +1894,31 @@ impl<'a> Keyboard<'a> {
         if !gesture::is_current(shortcut) { return; }
         #[cfg(feature = "passkey_entry")]
         if self.passkey_entry_state.is_active() { return; }
+        #[cfg(feature = "corex_p8")]
+        if shortcut.trackpad {
+            let mask=match shortcut.key {HidKeyCode::MouseBtn1=>1,HidKeyCode::MouseBtn2=>2,_=>0};
+            if mask!=0 {
+                let held=self.mouse.report.buttons;
+                // Never release a physical button held by the user.
+                if held&mask!=0 {return;}
+                let pressed=crate::hid::MouseReport {buttons:held|mask,..Default::default()};
+                self.keymap.set_mouse_buttons(held|mask);
+                if crate::channel::send_hid_report_if(shortcut.target, Report::MouseReport(pressed), || gesture::is_current(shortcut)).await {
+                    Timer::after_millis(10).await;
+                    self.keymap.set_mouse_buttons(held);
+                    crate::channel::send_hid_report_to(shortcut.target, Report::MouseReport(crate::hid::MouseReport {buttons:held,..Default::default()})).await;
+                } else {self.keymap.set_mouse_buttons(held);}
+                return;
+            }
+            if let Some(consumer) = shortcut.key.process_as_consumer() {
+                let pressed = MediaKeyboardReport { usage_id: consumer.into() };
+                if crate::channel::send_hid_report_if(shortcut.target, Report::MediaKeyboardReport(pressed), || gesture::is_current(shortcut)).await {
+                    Timer::after_millis(10).await;
+                    crate::channel::send_hid_report_to(shortcut.target, Report::MediaKeyboardReport(MediaKeyboardReport { usage_id: 0 })).await;
+                }
+                return;
+            }
+        }
         let modifiers = self.resolve_modifiers(false);
         let mut held = KeyboardReport {
             modifier: modifiers.into_bits(), reserved: 0,

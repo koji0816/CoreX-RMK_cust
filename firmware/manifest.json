@@ -1,113 +1,263 @@
 {
   "distribution": "CoreX / Cornix TB",
-  "release": "v0.11.10",
   "rust_toolchain": "1.95.0",
   "target": "thumbv7em-none-eabihf",
   "rmk_base_commit": "8a6889854fb996be592c55075b385234133e1772",
   "rmk_features": "_ble,_nrf_ble,adafruit_bl,async_matrix,host,log,nrf52840_ble,split,storage,usb_log,vial",
   "storage_schema_hash": "0xA805CEFB",
-  "device_names": {
-    "right_bluetooth": "Cornix TB",
-    "right_usb_product": "Cornix TB"
-  },
-  "validation_scope": "Application builds, UF2 bounds/vectors/checksums, compiled Vial definition and storage schema verified. This release has not been flashed or tested over Bluetooth on hardware.",
+  "release": "2026-12-21",
   "images": [
     {
-      "side": "raytac-right-26000",
-      "filename": "CoreX-Right-v0.11.10-s140v6.uf2",
-      "application_version": "0.11.10",
-      "binary_bytes": 546844,
-      "binary_sha256": "4e6693cc8c428ca62fe027ce7d12a0171a46b933b0f65684078162aff2ce0def",
-      "uf2_sha256": "83cfb245b5f7afa3a726d4a4bb7a9dc0ce545a3299ced42846ae2fa0271c12e8",
-      "flash_start": "0x26000",
-      "flash_end_exclusive": "0xab900"
-    },
-    {
-      "side": "raytac-right-27000",
-      "filename": "CoreX-Right-v0.11.10-s140v7.uf2",
-      "application_version": "0.11.10",
-      "binary_bytes": 546844,
-      "binary_sha256": "b4f2085463f5dcd5873c6d0127bc5d2f436d08f6a8a1fd82f923c2115087bdc1",
-      "uf2_sha256": "dd3a844315cbe5b7fee2eec31fbb8171b7eb2c79bd2cfb053576ea12ee8295e7",
-      "flash_start": "0x27000",
-      "flash_end_exclusive": "0xac900"
-    },
-    {
-      "side": "raytac-left-26000",
-      "filename": "CoreX-Left-v0.11.8-s140v6.uf2",
-      "application_version": "0.11.8",
-      "binary_bytes": 352580,
-      "binary_sha256": "1547dd8a0cd93177d6c50721e7d4f7ab78f5e2ebe7aba12b6870082568604a8f",
-      "uf2_sha256": "c0ee1f174513e0631df3a6a65f7ae872060bb100d026e8fe5a54e61a9f011966",
-      "flash_start": "0x26000",
-      "flash_end_exclusive": "0x7c200"
-    },
-    {
-      "side": "raytac-left-27000",
-      "filename": "CoreX-Left-v0.11.8-s140v7.uf2",
-      "application_version": "0.11.8",
-      "binary_bytes": 352580,
-      "binary_sha256": "fd3e4f36848e7280446456c45a4e4d040b1d7b82970c5f22d6f7d563bd30dec2",
-      "uf2_sha256": "8445cf253801a0eb03c46aaed726ceba76606463ab8ba1fd3a6a9e3ad9cbc476",
-      "flash_start": "0x27000",
-      "flash_end_exclusive": "0x7d200"
-    },
-    {
+      "filename": "cornix-left/Cornix-Stock-Left-v0.11.14.uf2",
       "side": "left",
-      "filename": "Cornix-Stock-Left-v0.11.8.uf2",
-      "application_version": "0.11.8",
-      "binary_bytes": 352708,
-      "binary_sha256": "beace7e0cd066d62206620c43fc0e6541ee80bea3f6fbb5392a73cc97a0c3667",
-      "uf2_sha256": "aa32c6d1859d5b66d4936dc3bc13fb93abb4d9f9a2d8813de3ce4c951d25afd0",
+      "revision": "Cornix",
+      "assembly": "stock-left",
+      "module": "common",
+      "application_version": "0.11.14",
+      "uf2_sha256": "232c88adb9f849961de1b33ac6716dbd75a4a0d1f6cba87e0b4401fcd21b25e2",
+      "binary_bytes": 356096,
+      "binary_sha256": "1c8cfdb55cd5ff0f12a877e78132f6dcd88cba656aceafbcf76553cdea1c53be",
       "flash_start": "0x1000",
-      "flash_end_exclusive": "0x57200"
+      "flash_end_exclusive": "0x57f00",
+      "studio_path": "rev1.0/Cornix-Stock-Left-rev1.0.uf2"
+    },
+    {
+      "filename": "rev1.0/corex-pair/CoreX-Left-rev1.0-v0.11.17-encoder.uf2",
+      "side": "raytac-left-26000",
+      "revision": "rev1.0",
+      "assembly": "corex-pair",
+      "module": "encoder",
+      "application_version": "0.11.17",
+      "uf2_sha256": "c35e73a402b9f0fc73faceaef2bddfce7b0914ee853d833e70165550f09b1075",
+      "binary_bytes": 364544,
+      "binary_sha256": "13b9a7a1f07f31047d68a266a185a28191ea1945abb0e6b0f3beea1ed432cde0",
+      "flash_start": "0x26000",
+      "flash_end_exclusive": "0x7f000",
+      "studio_path": "paired/v0.11.17/CoreX-Left-rev1.0-v0.11.17-encoder.uf2"
+    },
+    {
+      "filename": "rev1.0/corex-pair/CoreX-Left-rev1.0-v0.11.17-trackball.uf2",
+      "side": "raytac-left-26000",
+      "revision": "rev1.0",
+      "assembly": "corex-pair",
+      "module": "trackball",
+      "application_version": "0.11.17",
+      "uf2_sha256": "d76d2df731411dfc939f0361a1baf33bec1727a09b8e3707941b0da33c6d74d1",
+      "binary_bytes": 364288,
+      "binary_sha256": "93875569344c5de72a669ca152b82e1e99290e7479663bfe94f3473f2aca5b07",
+      "flash_start": "0x26000",
+      "flash_end_exclusive": "0x7ef00",
+      "studio_path": "paired/v0.11.17/CoreX-Left-rev1.0-v0.11.17-trackball.uf2"
+    },
+    {
+      "filename": "rev1.0/corex-pair/CoreX-Left-rev1.0-v0.11.17-trackpad.uf2",
+      "side": "raytac-left-26000",
+      "revision": "rev1.0",
+      "assembly": "corex-pair",
+      "module": "trackpad",
+      "application_version": "0.11.17",
+      "uf2_sha256": "1477cf63bc95eed789d534ab9ba8170ca67e78315369da6ed590391b7a2f0976",
+      "binary_bytes": 372480,
+      "binary_sha256": "f1fc76ec580c6eb318ce2f00f56943ca24f58b9705a795ab1d60c00737b9452e",
+      "flash_start": "0x26000",
+      "flash_end_exclusive": "0x80f00",
+      "studio_path": "paired/v0.11.17/CoreX-Left-rev1.0-v0.11.17-trackpad.uf2"
+    },
+    {
+      "filename": "rev1.0/corex-pair/CoreX-Right-rev1.0-v0.11.17-encoder.uf2",
+      "side": "raytac-right-26000",
+      "revision": "rev1.0",
+      "assembly": "corex-pair",
+      "module": "encoder",
+      "application_version": "0.11.17",
+      "uf2_sha256": "58df006e4c0cd4be19cfcb2a3b4787cf42769b85534e5923c35ca9871d291434",
+      "binary_bytes": 559104,
+      "binary_sha256": "4b6b4fc70338e2bc91cc2d2c84450c454e51dafcd9fcd1974cdd79e88581b98a",
+      "flash_start": "0x26000",
+      "flash_end_exclusive": "0xae800",
+      "studio_path": "paired/v0.11.17/CoreX-Right-rev1.0-v0.11.17-encoder.uf2"
+    },
+    {
+      "filename": "rev1.0/corex-pair/CoreX-Right-rev1.0-v0.11.17-trackball.uf2",
+      "side": "raytac-right-26000",
+      "revision": "rev1.0",
+      "assembly": "corex-pair",
+      "module": "trackball",
+      "application_version": "0.11.17",
+      "uf2_sha256": "d1776159f7c78d544176b4402d191efeb80dbc54854340465c17dc5aba5d5279",
+      "binary_bytes": 558848,
+      "binary_sha256": "a9cd7e1b3ae662616e759fce5dc854f5a317a25354eab3624bb7d20a641d9aaf",
+      "flash_start": "0x26000",
+      "flash_end_exclusive": "0xae700",
+      "studio_path": "paired/v0.11.17/CoreX-Right-rev1.0-v0.11.17-trackball.uf2"
+    },
+    {
+      "filename": "rev1.0/corex-pair/CoreX-Right-rev1.0-v0.11.17-trackpad.uf2",
+      "side": "raytac-right-26000",
+      "revision": "rev1.0",
+      "assembly": "corex-pair",
+      "module": "trackpad",
+      "application_version": "0.11.17",
+      "uf2_sha256": "40caf10d9da485f17751029c8580f9e6e020c209b92d3b73818a9f569e4ef2ef",
+      "binary_bytes": 560640,
+      "binary_sha256": "3a0fdce762e59f66cafb1dd8157442a5bc91ef5d8209624df859c8620d2ce386",
+      "flash_start": "0x26000",
+      "flash_end_exclusive": "0xaee00",
+      "studio_path": "paired/v0.11.17/CoreX-Right-rev1.0-v0.11.17-trackpad.uf2"
+    },
+    {
+      "filename": "rev1.0/corex-pair/CoreX-Right-rev1.0-v0.11.17-trackpoint.uf2",
+      "side": "raytac-right-26000",
+      "revision": "rev1.0",
+      "assembly": "corex-pair",
+      "module": "trackpoint",
+      "application_version": "0.11.17",
+      "uf2_sha256": "074e7f229b60a9888a0cfea45bb51851df7eb8ad5274e34c61c59e758e5430bf",
+      "binary_bytes": 560896,
+      "binary_sha256": "80b9bbe9a9505e41fd5be2f4ecdc8f1bbb3d2c293c1baed7fd443138577aa2f7",
+      "flash_start": "0x26000",
+      "flash_end_exclusive": "0xaef00",
+      "studio_path": "paired/v0.11.17/CoreX-Right-rev1.0-v0.11.17-trackpoint.uf2"
+    },
+    {
+      "filename": "rev1.0/stock-left/CoreX-Right-rev1.0-v0.11.15-trackball.uf2",
+      "side": "raytac-right-26000",
+      "revision": "rev1.0",
+      "assembly": "stock-left",
+      "module": "trackball",
+      "application_version": "0.11.15",
+      "uf2_sha256": "b381728b1fe38751c4bafc3cec90b50de5fcc856c21cad5d8acb528f3ed71ac9",
+      "binary_bytes": 550400,
+      "binary_sha256": "850baa21559f89e2b76cf4f520c9d009882bcc40ec43955ccbd6db6a855b123f",
+      "flash_start": "0x26000",
+      "flash_end_exclusive": "0xac600",
+      "studio_path": "rev1.0/CoreX-Right-rev1.0-s140v6.uf2"
+    },
+    {
+      "filename": "rev1.0/stock-left/CoreX-Right-rev1.0-v0.11.15-trackpad.uf2",
+      "side": "raytac-right-26000",
+      "revision": "rev1.0",
+      "assembly": "stock-left",
+      "module": "trackpad",
+      "application_version": "0.11.15",
+      "uf2_sha256": "1f7a1ee4e1d9bf6001d40c2c76025cb317d0b457fefe8eb7952bda02909a4f13",
+      "binary_bytes": 553984,
+      "binary_sha256": "dccb89d2b3e791d098e2b873a30e0d43feab8856cd1b69fce2df1ef54b1571d5",
+      "flash_start": "0x26000",
+      "flash_end_exclusive": "0xad400",
+      "studio_path": "rev1.0/CoreX-Right-rev1.0-v0.11.15-trackpad.uf2"
+    },
+    {
+      "filename": "rev1.0/stock-left/CoreX-Right-rev1.0-v0.11.15-trackpoint.uf2",
+      "side": "raytac-right-26000",
+      "revision": "rev1.0",
+      "assembly": "stock-left",
+      "module": "trackpoint",
+      "application_version": "0.11.15",
+      "uf2_sha256": "0ac2fddeb339660ece9a5db956f5c02ea64de28cebff44cba86b863aca572c20",
+      "binary_bytes": 540416,
+      "binary_sha256": "bf0e33c36c7824303ad8b268876020d235ca70ff25fb8ea7e27c092389c19d39",
+      "flash_start": "0x26000",
+      "flash_end_exclusive": "0xa9f00",
+      "studio_path": "rev1.0/CoreX-Right-rev1.0-v0.11.15-trackpoint.uf2"
+    },
+    {
+      "filename": "rev1.0/stock-left/CoreX-Right-rev1.0-v0.11.16-encoder.uf2",
+      "side": "raytac-right-26000",
+      "revision": "rev1.0",
+      "assembly": "stock-left",
+      "module": "encoder",
+      "application_version": "0.11.16",
+      "uf2_sha256": "60734a051b4a802ce5661a47bcdb42a86580b04e407ea42d24a8dc8b81e159eb",
+      "binary_bytes": 554240,
+      "binary_sha256": "fff3f8558ab90a75ecba1715b3a56215af920afd1caa941be24b73a05de8b96d",
+      "flash_start": "0x26000",
+      "flash_end_exclusive": "0xad500",
+      "studio_path": "rev1.0/CoreX-Right-rev1.0-v0.11.16-encoder.uf2"
+    },
+    {
+      "filename": "rev1.1/corex-pair/CoreX-Right-rev1.1-v0.11.17-encoder.uf2",
+      "side": "minew-right-26000",
+      "revision": "rev1.1",
+      "assembly": "corex-pair",
+      "module": "encoder",
+      "application_version": "0.11.17",
+      "uf2_sha256": "f36d25439c14fda60f8213a90471741d45b431d17e2a63434db42e64499dcdeb",
+      "binary_bytes": 559360,
+      "binary_sha256": "9474b10670b63489224c1a9f356f954f1aaed52c9b71b5c9a2c2c4773c1fa448",
+      "flash_start": "0x26000",
+      "flash_end_exclusive": "0xae900",
+      "studio_path": "paired/v0.11.17/CoreX-Right-rev1.1-v0.11.17-encoder.uf2"
+    },
+    {
+      "filename": "rev1.1/corex-pair/CoreX-Right-rev1.1-v0.11.17-trackball.uf2",
+      "side": "minew-right-26000",
+      "revision": "rev1.1",
+      "assembly": "corex-pair",
+      "module": "trackball",
+      "application_version": "0.11.17",
+      "uf2_sha256": "f79933911bd34e6cbbd26aef7e5280338cbfd87f4a66925f91b476736ba9917f",
+      "binary_bytes": 559360,
+      "binary_sha256": "8917f88283ffe2120feeb0cb2c16ecb48bb4a5afef543acd3f4bbb982bb77cde",
+      "flash_start": "0x26000",
+      "flash_end_exclusive": "0xae900",
+      "studio_path": "paired/v0.11.17/CoreX-Right-rev1.1-v0.11.17-trackball.uf2"
+    },
+    {
+      "filename": "rev1.1/corex-pair/CoreX-Right-rev1.1-v0.11.17-trackpad.uf2",
+      "side": "minew-right-26000",
+      "revision": "rev1.1",
+      "assembly": "corex-pair",
+      "module": "trackpad",
+      "application_version": "0.11.17",
+      "uf2_sha256": "e4b7665a66af746531d47c4d2cecff82966ebcb08b4d34f4b7a0b9cbb7984cb9",
+      "binary_bytes": 560896,
+      "binary_sha256": "14ca0b12e4645349ea311d8fdda25b6b6e43b29628ddacd556b38e1d346f6183",
+      "flash_start": "0x26000",
+      "flash_end_exclusive": "0xaef00",
+      "studio_path": "paired/v0.11.17/CoreX-Right-rev1.1-v0.11.17-trackpad.uf2"
+    },
+    {
+      "filename": "rev1.1/stock-left/CoreX-Right-rev1.1-v0.11.16-encoder.uf2",
+      "side": "minew-right-26000",
+      "revision": "rev1.1",
+      "assembly": "stock-left",
+      "module": "encoder",
+      "application_version": "0.11.16",
+      "uf2_sha256": "b21eabfd9aaab09b8e1547fce0dbfe672a0eac5e158f173046593973998a2192",
+      "binary_bytes": 553728,
+      "binary_sha256": "dbe88714a77925d90d1866a152127569a0afa3dc39f51f7a44be71d15171a520",
+      "flash_start": "0x26000",
+      "flash_end_exclusive": "0xad300",
+      "studio_path": "rev1.1/CoreX-Right-rev1.1-v0.11.16-encoder.uf2"
+    },
+    {
+      "filename": "rev1.1/stock-left/CoreX-Right-rev1.1-v0.11.16-rc.8-trackball.uf2",
+      "side": "minew-right-26000",
+      "revision": "rev1.1",
+      "assembly": "stock-left",
+      "module": "trackball",
+      "application_version": "0.11.16-rc.8",
+      "uf2_sha256": "4062f773bfe96d82a267a91e0425fbc951f519fe8623630b76c3c068ac0cfb8d",
+      "binary_bytes": 554496,
+      "binary_sha256": "a1118f81aff5ef3a5e7affa38f9cf8d0bf1cb8700afaf9b65389f3df28ef35cd",
+      "flash_start": "0x26000",
+      "flash_end_exclusive": "0xad600",
+      "studio_path": "rev1.1/CoreX-Right-rev1.1-v0.11.16-rc.8-trackball.uf2"
+    },
+    {
+      "filename": "rev1.1/stock-left/CoreX-Right-rev1.1-v0.11.16-rc.8-trackpad.uf2",
+      "side": "minew-right-26000",
+      "revision": "rev1.1",
+      "assembly": "stock-left",
+      "module": "trackpad",
+      "application_version": "0.11.16-rc.8",
+      "uf2_sha256": "71312a3a95d35bb01479c7e22ed7b042f2c0b7769d9e6b48d4b0d5f4a2ba0a13",
+      "binary_bytes": 557824,
+      "binary_sha256": "b9cb0f7ff4ece969fd34c813068323587d78fa47e7a0a713012805c0df5162fe",
+      "flash_start": "0x26000",
+      "flash_end_exclusive": "0xae300",
+      "studio_path": "rev1.1/CoreX-Right-rev1.1-v0.11.16-rc.8-trackpad.uf2"
     }
-  ],
-  "configuration_profile": {
-    "uid": "436f726558525931",
-    "firmware": 2826,
-    "pointingDevices": [
-      "trackball"
-    ],
-    "gestures": true,
-    "scrollDirection": true,
-    "comboSlots": 32,
-    "backupCompatibleFirmwares": [
-      2825
-    ],
-    "definitionSize": 2116,
-    "definitionSha256": "c07519690d5c9ae5d41496d3b2f4046962259de8b169f5bacb3e755245f26a49",
-    "matrixMap": [
-      [
-        3,
-        4,
-        0,
-        5
-      ],
-      [
-        3,
-        3,
-        3,
-        4
-      ],
-      [
-        3,
-        6,
-        3,
-        3
-      ],
-      [
-        2,
-        6,
-        3,
-        6
-      ],
-      [
-        0,
-        5,
-        2,
-        6
-      ]
-    ]
-  }
+  ]
 }

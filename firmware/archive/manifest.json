@@ -1,0 +1,113 @@
+{
+  "distribution": "CoreX / Cornix TB",
+  "release": "v0.11.10",
+  "rust_toolchain": "1.95.0",
+  "target": "thumbv7em-none-eabihf",
+  "rmk_base_commit": "8a6889854fb996be592c55075b385234133e1772",
+  "rmk_features": "_ble,_nrf_ble,adafruit_bl,async_matrix,host,log,nrf52840_ble,split,storage,usb_log,vial",
+  "storage_schema_hash": "0xA805CEFB",
+  "device_names": {
+    "right_bluetooth": "Cornix TB",
+    "right_usb_product": "Cornix TB"
+  },
+  "validation_scope": "Application builds, UF2 bounds/vectors/checksums, compiled Vial definition and storage schema verified. This release has not been flashed or tested over Bluetooth on hardware.",
+  "images": [
+    {
+      "side": "raytac-right-26000",
+      "filename": "CoreX-Right-v0.11.10-s140v6.uf2",
+      "application_version": "0.11.10",
+      "binary_bytes": 546844,
+      "binary_sha256": "4e6693cc8c428ca62fe027ce7d12a0171a46b933b0f65684078162aff2ce0def",
+      "uf2_sha256": "83cfb245b5f7afa3a726d4a4bb7a9dc0ce545a3299ced42846ae2fa0271c12e8",
+      "flash_start": "0x26000",
+      "flash_end_exclusive": "0xab900"
+    },
+    {
+      "side": "raytac-right-27000",
+      "filename": "CoreX-Right-v0.11.10-s140v7.uf2",
+      "application_version": "0.11.10",
+      "binary_bytes": 546844,
+      "binary_sha256": "b4f2085463f5dcd5873c6d0127bc5d2f436d08f6a8a1fd82f923c2115087bdc1",
+      "uf2_sha256": "dd3a844315cbe5b7fee2eec31fbb8171b7eb2c79bd2cfb053576ea12ee8295e7",
+      "flash_start": "0x27000",
+      "flash_end_exclusive": "0xac900"
+    },
+    {
+      "side": "raytac-left-26000",
+      "filename": "CoreX-Left-v0.11.8-s140v6.uf2",
+      "application_version": "0.11.8",
+      "binary_bytes": 352580,
+      "binary_sha256": "1547dd8a0cd93177d6c50721e7d4f7ab78f5e2ebe7aba12b6870082568604a8f",
+      "uf2_sha256": "c0ee1f174513e0631df3a6a65f7ae872060bb100d026e8fe5a54e61a9f011966",
+      "flash_start": "0x26000",
+      "flash_end_exclusive": "0x7c200"
+    },
+    {
+      "side": "raytac-left-27000",
+      "filename": "CoreX-Left-v0.11.8-s140v7.uf2",
+      "application_version": "0.11.8",
+      "binary_bytes": 352580,
+      "binary_sha256": "fd3e4f36848e7280446456c45a4e4d040b1d7b82970c5f22d6f7d563bd30dec2",
+      "uf2_sha256": "8445cf253801a0eb03c46aaed726ceba76606463ab8ba1fd3a6a9e3ad9cbc476",
+      "flash_start": "0x27000",
+      "flash_end_exclusive": "0x7d200"
+    },
+    {
+      "side": "left",
+      "filename": "Cornix-Stock-Left-v0.11.8.uf2",
+      "application_version": "0.11.8",
+      "binary_bytes": 352708,
+      "binary_sha256": "beace7e0cd066d62206620c43fc0e6541ee80bea3f6fbb5392a73cc97a0c3667",
+      "uf2_sha256": "aa32c6d1859d5b66d4936dc3bc13fb93abb4d9f9a2d8813de3ce4c951d25afd0",
+      "flash_start": "0x1000",
+      "flash_end_exclusive": "0x57200"
+    }
+  ],
+  "configuration_profile": {
+    "uid": "436f726558525931",
+    "firmware": 2826,
+    "pointingDevices": [
+      "trackball"
+    ],
+    "gestures": true,
+    "scrollDirection": true,
+    "comboSlots": 32,
+    "backupCompatibleFirmwares": [
+      2825
+    ],
+    "definitionSize": 2116,
+    "definitionSha256": "c07519690d5c9ae5d41496d3b2f4046962259de8b169f5bacb3e755245f26a49",
+    "matrixMap": [
+      [
+        3,
+        4,
+        0,
+        5
+      ],
+      [
+        3,
+        3,
+        3,
+        4
+      ],
+      [
+        3,
+        6,
+        3,
+        3
+      ],
+      [
+        2,
+        6,
+        3,
+        6
+      ],
+      [
+        0,
+        5,
+        2,
+        6
+      ]
+    ]
+  }
+}

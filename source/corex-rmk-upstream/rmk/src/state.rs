@@ -65,6 +65,8 @@ pub(crate) fn update_status(f: impl FnOnce(&mut ConnectionStatus)) {
 
     if prev_active != new_active || prev.ble.profile != new.ble.profile {
         crate::input_device::pointing::gesture::cancel();
+        #[cfg(feature = "corex_p8")]
+        crate::input_device::pointing::trackpad::cancel();
     }
 
     if prev_active != new_active

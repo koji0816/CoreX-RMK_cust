@@ -54,6 +54,42 @@ impl<'a, const PIN_NUM: usize, const EVENT_NUM: usize> NrfAdc<'a, PIN_NUM, EVENT
 }
 
 impl<'a, const PIN_NUM: usize, const EVENT_NUM: usize> NrfAdc<'a, PIN_NUM, EVENT_NUM> {
+    /// Diagnostic-only control measurements. The same driver exclusively owns
+    /// SAADC throughout; no external GPIO or battery setting is changed.
+    #[cfg(all(feature = "battery_diagnostics", feature = "nrf52840_ble"))]
+    async fn diagnose_battery_input(&mut self) {
+        if PIN_NUM != 1 || EVENT_NUM != 1 {
+            return;
+        }
+        use embassy_nrf::pac::{SAADC, saadc::{regs, vals}};
+        struct RestoreChannel(regs::Pselp, regs::Config);
+        impl Drop for RestoreChannel {
+            fn drop(&mut self) {
+                SAADC.ch(0).pselp().write_value(self.0);
+                SAADC.ch(0).config().write_value(self.1);
+            }
+        }
+        let restore = RestoreChannel(SAADC.ch(0).pselp().read(), SAADC.ch(0).config().read());
+        let mut sample = [0i16; PIN_NUM];
+        let mut external = [0i16; 4];
+        let mut supply = [0i16; 4];
+        // 40 us supports a source resistance up to 800 kOhm (nRF52840 PS).
+        SAADC.ch(0).config().modify(|w| w.set_tacq(vals::Tacq::_40us));
+        for value in &mut external {
+            self.saadc.sample(&mut sample).await;
+            *value = sample[0];
+            embassy_time::Timer::after_millis(2).await;
+        }
+        SAADC.ch(0).pselp().write(|w| w.set_pselp(vals::Psel::Vdd));
+        for value in &mut supply {
+            self.saadc.sample(&mut sample).await;
+            *value = sample[0];
+            embassy_time::Timer::after_millis(2).await;
+        }
+        drop(restore);
+        warn!("BAT_CONTROL external_40us={:?} internal_vdd={:?}", external, supply);
+    }
+
     async fn read_nrf_adc_event(&mut self) -> NrfAdcEvent {
         loop {
             if self.active_instant == Instant::MIN {
@@ -131,6 +167,8 @@ impl<'a, const PIN_NUM: usize, const EVENT_NUM: usize> NrfAdc<'a, PIN_NUM, EVENT
                 }
                 AnalogEventType::Battery => {
                     let battery_adc_value = buf[self.channel_state as usize] as u16;
+                    #[cfg(all(feature = "battery_diagnostics", feature = "nrf52840_ble"))]
+                    self.diagnose_battery_input().await;
                     self.channel_state += 1;
                     self.event_state += 1;
                     return NrfAdcEvent::Battery(BatteryAdcEvent(battery_adc_value));

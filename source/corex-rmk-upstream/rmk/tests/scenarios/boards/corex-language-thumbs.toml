@@ -21,7 +21,7 @@ map = """
 (7,0) (7,1) (7,2) (7,3) (7,4) (7,5) (7,6)
 """
 [keymap]
-layers = 7
+layers = 10
 [[keymap.layer]]
 name = "Cornix base"
 keys = """
@@ -120,6 +120,48 @@ No No No No No No AudioMute
 No No No No No No No
 """
 encoders = [["MouseWheelDown", "MouseWheelUp"], ["AudioVolUp", "AudioVolDown"]]
+[[keymap.layer]]
+name = "Custom 7"
+keys = """
+_ _ _ _ _ _
+_ _ _ _ _ _
+_ _ _ _ _ _
+_ _ _ _ _ _
+No No No _
+_ _ _ _ _ _ No
+_ _ _ _ _ _ No
+_ _ _ _ _ _ _
+_ _ _ _ _ _ No
+"""
+encoders = [["No", "No"], ["No", "No"]]
+[[keymap.layer]]
+name = "Custom 8"
+keys = """
+_ _ _ _ _ _
+_ _ _ _ _ _
+_ _ _ _ _ _
+_ _ _ _ _ _
+No No No _
+_ _ _ _ _ _ No
+_ _ _ _ _ _ No
+_ _ _ _ _ _ _
+_ _ _ _ _ _ No
+"""
+encoders = [["No", "No"], ["No", "No"]]
+[[keymap.layer]]
+name = "Custom 9"
+keys = """
+_ _ _ _ _ _
+_ _ _ _ _ _
+_ _ _ _ _ _
+_ _ _ _ _ _
+No No No _
+_ _ _ _ _ _ No
+_ _ _ _ _ _ No
+_ _ _ _ _ _ _
+_ _ _ _ _ _ No
+"""
+encoders = [["No", "No"], ["No", "No"]]
 [behavior.morse]
 hold_timeout = "200ms"
 permissive_hold = true

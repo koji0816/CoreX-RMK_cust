@@ -92,6 +92,61 @@ mod tests {
 
     use super::*;
 
+    #[cfg(all(feature = "_ble", feature = "split"))]
+    #[test]
+    fn seven_to_ten_layers_preserves_settings_and_extended_tap_dances() {
+        use crate::config::{BehaviorConfig, StorageConfig};
+        use crate::keymap::{KeymapData, fill_vec};
+        use crate::storage::{StorageItem, async_flash_wrapper};
+        use crate::test_support::{InMemoryFlash, test_block_on};
+        use rmk_types::action::{EncoderAction, KeyAction};
+
+        test_block_on(async {
+            let flash = InMemoryFlash::<131072, 4096, 4>::new();
+            let cfg = StorageConfig { start_addr: 0, num_sectors: 32,
+                clear_storage: false, clear_layout: false };
+            let mut old = Storage::<_, 8, 7, 7, 2>::new(async_flash_wrapper(flash.clone()), &cfg).await;
+            let mut old_data = KeymapData::new_with_encoder(
+                [[[crate::k!(A); 7]; 8]; 7],
+                [[EncoderAction::new(crate::k!(AudioVolUp), crate::k!(AudioVolDown)); 2]; 7]);
+            let mut old_behavior = BehaviorConfig::default();
+            old_behavior.morse.morses.resize(8, Morse::default()).unwrap();
+            let _ = old_behavior.morse.morses[7].put(TAP, Action::LayerOn(6));
+            old.write_layout(&mut old_data, &old_behavior).await;
+            old.put(StorageItem::ActiveBleProfile(2)).await.unwrap();
+            old.put(StorageItem::PeerAddress(crate::split::ble::PeerAddress::new(0, true, [7;6]))).await.unwrap();
+            old.put(StorageItem::BondInfo(crate::ble::profile::ProfileInfo::default())).await.unwrap();
+            drop(old);
+
+            let mut current = Storage::<_, 8, 7, 10, 2>::new(async_flash_wrapper(flash.clone()), &cfg).await;
+            let mut data = KeymapData::new_with_encoder(
+                [[[KeyAction::Transparent; 7]; 8]; 10],
+                [[EncoderAction::new(KeyAction::No, KeyAction::No); 2]; 10]);
+            let mut behavior = BehaviorConfig::default();
+            fill_vec(&mut behavior.morse.morses);
+            current.read_keymap(&mut data, &mut behavior).await.unwrap();
+            assert_eq!(data.keymap[..7], old_data.keymap);
+            assert!(data.keymap[7..].iter().flatten().flatten().all(|a| *a == KeyAction::Transparent));
+            assert_eq!(data.encoder_map[..7], old_data.encoder_map);
+            assert_eq!(behavior.morse.morses[7].get(TAP), Some(Action::LayerOn(6)));
+            for key in [StorageKey::ActiveBleProfile, StorageKey::PeerAddress(0), StorageKey::BondInfo(0)] {
+                assert!(current.fetch(key).await.unwrap().is_some());
+            }
+
+            // Run with the candidate TOML to exercise slot 31, not just the old eight slots.
+            let last = crate::MORSE_MAX_NUM - 1;
+            let mut dance = Morse::default();
+            let _ = dance.put(TAP, Action::LayerOn(9));
+            current.put(StorageItem::Morse { idx: last as u8, morse: dance }).await.unwrap();
+            current.put(StorageItem::Keymap { layer: 9, row: 7, col: 5, action: crate::k!(F12) }).await.unwrap();
+            drop(current);
+            let mut rebooted = Storage::<_, 8, 7, 10, 2>::new(async_flash_wrapper(flash), &cfg).await;
+            rebooted.read_keymap(&mut data, &mut behavior).await.unwrap();
+            assert_eq!(data.keymap[9][7][5], crate::k!(F12));
+            assert_eq!(behavior.morse.morses[last].get(TAP), Some(Action::LayerOn(9)));
+        });
+    }
+
     /// Every shape of `Morse` a host can write has to survive the round trip:
     /// Vial's four fixed actions, a partly filled table, and raw morse patterns.
     #[test]

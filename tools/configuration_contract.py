@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def configuration_contract(definition, uid):
     board = ROOT / 'source/corex-rmk-pair/right'
     base = tomllib.loads((board / 'keyboard.toml').read_text())
-    production = tomllib.loads((board / 'keyboard-raytac.toml').read_text())
+    production = tomllib.loads((board / 'keyboard-raytac-encoder.toml').read_text())
     positions = lambda config: [tuple(map(int, pair)) for pair in
         re.findall(r'\((\d+),(\d+)\)', config['layout']['map'])]
     old, new = positions(base), positions(production)
@@ -27,6 +27,9 @@ def configuration_contract(definition, uid):
         raise ValueError('Firmware version cannot be encoded')
     return dict(uid=uid.hex(), firmware=version[0] << 16 | version[1] << 8 | version[2],
                 pointingDevices=['trackball'], gestures=True, scrollDirection=True,
+                led=True, backupCompatibleSettingsFirmwares=[0x0B0A, 0x0B0E],
+                layerCount=production["keymap"]["layers"],
+                tapDanceSlots=production.get("rmk", {}).get("morse_max_num", 8),
                 comboSlots=production.get("rmk", {}).get("combo_max_num", 8),
                 backupCompatibleFirmwares=[0x0B09],
                 definitionSize=len(definition), definitionSha256=hashlib.sha256(definition).hexdigest(),

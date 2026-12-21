@@ -33,6 +33,10 @@ pub async fn wait_for_keymap_change() {
     KEYMAP_CHANGED.wait().await;
 }
 
+// Separate waiter: the pointing processor must not lose its wakeup to LEDs.
+static LED_SETTINGS_CHANGED: embassy_sync::signal::Signal<crate::RawMutex, ()> = embassy_sync::signal::Signal::new();
+pub async fn wait_for_led_settings_change() { LED_SETTINGS_CHANGED.wait().await; }
+
 /// All allocated data needed to build a [`KeyMap`].
 pub struct KeymapData<const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_ENCODER: usize = 0> {
     /// Per-layer key actions
@@ -138,6 +142,11 @@ struct KeyMapInner<'a> {
     /// Matrix state for vial lock
     #[cfg(feature = "host_lock")]
     matrix_state: MatrixState,
+    /// Record challenge-key releases even between two Vial host polls.
+    #[cfg(all(feature = "host_lock", feature = "vial"))]
+    vial_unlock_keys: &'a [(u8, u8)],
+    #[cfg(all(feature = "host_lock", feature = "vial"))]
+    vial_unlock_release_generation: u32,
 }
 
 impl KeyMapInner<'_> {
@@ -429,6 +438,10 @@ impl<'a> KeyMap<'a> {
                 macros,
                 #[cfg(feature = "host_lock")]
                 matrix_state: MatrixState::new(ROW, COL),
+                #[cfg(all(feature = "host_lock", feature = "vial"))]
+                vial_unlock_keys: &[],
+                #[cfg(all(feature = "host_lock", feature = "vial"))]
+                vial_unlock_release_generation: 0,
             }),
         }
     }
@@ -509,6 +522,9 @@ impl<'a> KeyMap<'a> {
         self.inner.borrow_mut().set_action_at(pos, layer, action);
         crate::input_device::pointing::gesture::cancel();
         KEYMAP_CHANGED.signal(());
+        LED_SETTINGS_CHANGED.signal(());
+        #[cfg(feature = "corex_p8")]
+        crate::input_device::pointing::trackpad::changed();
     }
 
     pub(crate) fn activate_layer(&self, layer_num: u8) {
@@ -811,7 +827,30 @@ impl<'a> KeyMap<'a> {
 
     #[cfg(feature = "host_lock")]
     pub(crate) fn update_matrix_state(&self, event: &KeyboardEvent) {
-        self.inner.borrow_mut().matrix_state.update(event);
+        let mut inner = self.inner.borrow_mut();
+        #[cfg(feature = "vial")]
+        if !event.pressed
+            && let KeyboardEventPos::Key(pos) = event.pos
+            && inner.vial_unlock_keys.contains(&(pos.row, pos.col))
+            && inner.matrix_state.read(pos.row, pos.col)
+        {
+            inner.vial_unlock_release_generation = inner.vial_unlock_release_generation.wrapping_add(1);
+        }
+        inner.matrix_state.update(event);
+    }
+
+    #[cfg(all(feature = "host_lock", feature = "vial"))]
+    pub(crate) fn watch_vial_unlock_keys(&self, keys: &'a [(u8, u8)]) {
+        let mut inner = self.inner.borrow_mut();
+        if inner.vial_unlock_keys != keys {
+            inner.vial_unlock_keys = keys;
+            inner.vial_unlock_release_generation = inner.vial_unlock_release_generation.wrapping_add(1);
+        }
+    }
+
+    #[cfg(all(feature = "host_lock", feature = "vial"))]
+    pub(crate) fn vial_unlock_release_generation(&self) -> u32 {
+        self.inner.borrow().vial_unlock_release_generation
     }
 
     #[cfg(feature = "host_lock")]

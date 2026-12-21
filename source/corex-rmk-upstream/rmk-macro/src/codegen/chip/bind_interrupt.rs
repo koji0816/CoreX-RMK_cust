@@ -195,7 +195,7 @@ pub(crate) fn bind_interrupt_default(
                 let peripheral_name = format_ident!("{}", usb_info.peripheral_name);
                 quote! {
                     #interrupt_name => ::embassy_nrf::usb::InterruptHandler<::embassy_nrf::peripherals::#peripheral_name>;
-                    CLOCK_POWER => ::nrf_sdc::mpsl::ClockInterruptHandler, ::embassy_nrf::usb::vbus_detect::InterruptHandler;
+                    CLOCK_POWER => ::rmk::usb::clocked::PowerInterruptHandler, ::nrf_sdc::mpsl::ClockInterruptHandler, ::embassy_nrf::usb::vbus_detect::InterruptHandler;
                 }
             } else {
                 quote! { CLOCK_POWER => ::nrf_sdc::mpsl::ClockInterruptHandler; }

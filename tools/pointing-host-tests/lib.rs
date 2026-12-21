@@ -9,12 +9,32 @@ mod pairing_keys;
 mod gesture_config;
 #[path = "../../source/corex-rmk-pair/right/src/paw_wire.rs"]
 mod paw_wire;
+#[cfg(test)]
+mod paw_protocol_tests;
+#[cfg(not(feature = "ydx-port1"))]
 #[path = "../../source/corex-rmk-pair/right/src/pointing_mode.rs"]
 mod pointing_mode;
+#[cfg(feature = "ydx-port1")]
+#[path = "../../source/corex-rmk-pair/right/src/trackpoint_mode.rs"]
+mod pointing_mode;
+#[cfg(feature = "ydx-port1")]
+#[path = "../../source/corex-rmk-pair/right/src/ydx_wire.rs"]
+mod ydx_wire;
 #[path = "../../source/corex-rmk-pair/right/src/tuning.rs"]
 mod tuning;
 #[path = "../../source/corex-rmk-pair/right/src/tuning_values.rs"]
 mod tuning_values;
+
+#[path = "../../source/corex-rmk-pair/right/src/iqs_p8/settings.rs"]
+mod p8_settings;
+#[path = "../../source/corex-rmk-pair/right/src/iqs_p8/motion.rs"]
+mod p8_motion;
+#[path = "../../source/corex-rmk-pair/right/src/iqs_p8/profile.rs"]
+mod p8_profile;
+#[path = "../../source/corex-rmk-pair/right/src/iqs_p8/tap.rs"]
+mod p8_tap;
+#[path = "../../source/corex-rmk-pair/right/src/iqs_p8/scroll.rs"]
+mod p8_scroll;
 
 #[cfg(test)]
 mod ports {
@@ -38,9 +58,9 @@ mod ports {
     use rmk::types::keycode::{HidKeyCode, KeyCode};
 
     struct Fixture {
-        data: KeymapData<4, 7, 7>,
+        data: KeymapData<8, 7, 7>,
         behavior: BehaviorConfig,
-        positions: PositionalConfig<4, 7>,
+        positions: PositionalConfig<8, 7>,
     }
 
     impl Fixture {
@@ -48,12 +68,17 @@ mod ports {
             rmk::test_support::reset_connection_status();
             rmk::state::set_usb_state(UsbState::Configured);
             USB_REPORT_CHANNEL.clear();
-            let mut keys = [[[KeyAction::No; 7]; 4]; 7];
+            let mut keys = [[[KeyAction::No; 7]; 8]; 7];
             keys[0][0][0] = KeyAction::Single(Action::LayerOn(3));
             keys[0][0][1] = KeyAction::Single(Action::User(28));
             keys[0][0][6] = KeyAction::Single(Action::User(8)); // cursor 1/5
             keys[0][3][6] = KeyAction::Single(Action::User(15)); // scroll 1/20
             keys[0][1][6] = KeyAction::Single(Action::User(27)); // AML off
+            keys[0][1][0] = rmk::k!(MouseBtn1);
+            keys[0][1][1] = rmk::k!(MouseBtn2);
+            #[cfg(feature = "ydx-port1")]
+            { keys[0][4][6] = KeyAction::Single(Action::User(8));
+              keys[0][5][6] = KeyAction::Single(Action::User(15)); }
             keys[5][3][6] = KeyAction::Single(Action::Key(KeyCode::Hid(HidKeyCode::A)));
             keys[6][1][6] = KeyAction::Single(Action::User(30)); // gesture threshold 80
             Self {
@@ -288,6 +313,7 @@ mod ports {
     }
 
     #[test]
+    #[cfg(not(feature = "ydx-port1"))]
     fn a_vial_gain_change_discards_old_fractions_on_both_ports() {
         let mut fixture = Fixture::new();
         let keymap = fixture.keymap();
@@ -308,6 +334,101 @@ mod ports {
             }
             no_report();
         });
+    }
+
+    #[test]
+    #[cfg(feature = "ydx-port1")]
+    fn ydx_wire_report_preserves_native_axes_through_real_hid_output() {
+        let mut fixture = Fixture::new();
+        let keymap = fixture.keymap();
+        let mut controller = PointingModeController::<2>::new(&keymap);
+        block_on(async {
+            let report=crate::ydx_wire::decode(&[7,0,1,0,10,241,0]).unwrap();
+            let (x,y)=report.controller_axes();
+            motion(&mut controller,1,x,y).await;
+            assert_eq!(mouse(),(2,-3,0,0));
+            no_report();
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "ydx-port1")]
+    fn trackpoint_vial_gain_keeps_ball_gain_and_its_pending_fraction() {
+        let mut fixture = Fixture::new();
+        let keymap = fixture.keymap();
+        let mut controller = PointingModeController::<2>::new(&keymap);
+        block_on(async {
+            motion(&mut controller, 0, 4, 0).await;
+            motion(&mut controller, 1, 4, 0).await;
+            no_report();
+            trackpoint_setting(&keymap, 4, 13).await; // YDX 8/5, PAW remains 1/5
+            motion(&mut controller, 1, 1, 0).await;
+            assert_eq!(mouse(), (-1, 0, 0, 0)); // no stale YDX fraction
+            motion(&mut controller, 0, 1, 0).await;
+            assert_eq!(mouse(), (-1, 0, 0, 0)); // PAW fraction survived
+            cursor_setting(&keymap, 9).await; // PAW 2/5, YDX stays 8/5
+            motion(&mut controller, 0, 5, 0).await;
+            assert_eq!(mouse(), (-2, 0, 0, 0));
+            motion(&mut controller, 1, 5, 0).await;
+            assert_eq!(mouse(), (-8, 0, 0, 0));
+            no_report();
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "ydx-port1")]
+    fn trackpoint_scroll_can_be_disabled_without_disabling_ball_scroll() {
+        let mut fixture = Fixture::new();
+        let keymap = fixture.keymap();
+        let mut keyboard = Keyboard::new(&keymap);
+        let mut controller = PointingModeController::<2>::new(&keymap);
+        block_on(async {
+            keyboard.process_inner(KeyboardEvent::key(0, 0, true)).await;
+            USB_REPORT_CHANNEL.clear();
+            trackpoint_setting(&keymap, 5, 14).await;
+            motion(&mut controller, 1, 120, 120).await;
+            no_report();
+            motion(&mut controller, 0, 0, 20).await;
+            assert_eq!(mouse(), (0, 0, -1, 0));
+            trackpoint_setting(&keymap, 5, 18).await; // YDX divisor 80, PAW divisor 20
+            motion(&mut controller, 1, 0, 80).await;
+            assert_eq!(mouse(), (0, 0, -1, 0));
+            motion(&mut controller, 0, 0, 20).await;
+            assert_eq!(mouse(), (0, 0, -1, 0));
+            no_report();
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "ydx-port1")]
+    fn trackpoint_blank_settings_use_defaults_without_rewriting_saved_values() {
+        let mut fixture = Fixture::new();
+        fixture.data = KeymapData::new([[[KeyAction::No; 7]; 8]; 7]);
+        let keymap = fixture.keymap();
+        assert_eq!(crate::tuning::read_device(&keymap, 1), crate::tuning_values::Tuning::default());
+        assert_eq!(keymap.action_at_pos(0, 4, 6), KeyAction::No);
+        assert_eq!(keymap.action_at_pos(0, 5, 6), KeyAction::No);
+    }
+
+    #[cfg(feature = "ydx-port1")]
+    async fn trackpoint_setting<'a>(keymap: &'a KeyMap<'a>, row: u8, user: u8) {
+        let service = HostService::new(keymap, &RmkConfig::default());
+        let mut request = Request {
+            bytes: [0; 32],
+            offset: 0,
+        };
+        request.bytes[..6].copy_from_slice(&[5, 0, row, 6, 0x7e, user]);
+        let mut reply = Reply::default();
+        select(
+            service.run_session(&mut request, &mut reply),
+            rmk::test_support::drain_flash_channel(),
+        )
+        .await;
+        assert_eq!(&reply.0[..6], &request.bytes[..6]);
+        assert_eq!(
+            keymap.action_at_pos(0, row, 6),
+            KeyAction::Single(Action::User(user))
+        );
     }
 
     #[test]
@@ -358,4 +479,124 @@ mod ports {
             }
         });
     }
+    #[test]
+    fn p8_keys_emit_paired_keyboard_and_media_reports() {
+        let mut fixture=Fixture::new(); let keymap=fixture.keymap(); let mut keyboard=Keyboard::new(&keymap);
+        block_on(async {
+            for (code,expected) in [(0xa9,0xe9),(0xaa,0xea),(0x52,0x52),(0x014f,0x4f)] {
+                assert!(rmk::input_device::pointing::trackpad::queue_key(code));
+                select(keyboard.run(),Timer::after_millis(35)).await;
+                let press=USB_REPORT_CHANNEL.try_receive().unwrap();
+                let release=USB_REPORT_CHANNEL.try_receive().unwrap();
+                match (press,release) {
+                    (Report::MediaKeyboardReport(p),Report::MediaKeyboardReport(r)) => {assert_eq!({p.usage_id},expected);assert_eq!({r.usage_id},0);},
+                    (Report::KeyboardReport(p),Report::KeyboardReport(r)) => {assert!(p.keycodes.contains(&(expected as u8)));assert_eq!(p.modifier,if code==0x014f{1}else{0});assert_eq!(r.keycodes,[0;6]);assert_eq!(r.modifier,0);},
+                    _=>panic!("wrong paired report type"),
+                }
+                no_report();
+            }
+        });
+    }
+    #[test]
+    fn p8_pending_keys_are_cancelled_on_setting_change_and_usb_reconnect() {
+        let mut fixture=Fixture::new();let keymap=fixture.keymap();let mut keyboard=Keyboard::new(&keymap);
+        block_on(async {
+            for reconnect in [false,true] {
+                assert!(rmk::input_device::pointing::trackpad::queue_key(0xa9));
+                if reconnect {rmk::state::set_usb_state(UsbState::Disabled);rmk::state::set_usb_state(UsbState::Configured);USB_REPORT_CHANNEL.clear();} else {rmk::input_device::pointing::trackpad::changed();}
+                select(keyboard.run(),Timer::after_millis(35)).await;no_report();
+            }
+            for code in [0,0x5221,0x7700,0x7c00,0xd1] {assert!(!rmk::input_device::pointing::trackpad::queue_key(code));}
+        });
+    }
+    #[test]
+    fn p8_clicks_pair_edges_preserve_held_buttons_and_never_repeat_motion() {
+        let mut fixture=Fixture::new();let keymap=fixture.keymap();let mut keyboard=Keyboard::new(&keymap);
+        block_on(async {
+            for (button,mask) in [(1,1),(2,2)] {
+                assert!(rmk::input_device::pointing::trackpad::queue_click(button));
+                select(keyboard.run(),Timer::after_millis(35)).await;
+                for expected in [mask,0] {
+                    let Report::MouseReport(r)=USB_REPORT_CHANNEL.try_receive().unwrap() else {panic!("not mouse");};
+                    assert_eq!(r.buttons,expected);assert_eq!((r.x,r.y,r.wheel,r.pan),(0,0,0,0));
+                }
+                no_report();
+            }
+            keyboard.process_inner(KeyboardEvent::key(1,0,true)).await;
+            USB_REPORT_CHANNEL.clear();
+            assert!(rmk::input_device::pointing::trackpad::queue_click(2));
+            select(keyboard.run(),Timer::after_millis(35)).await;
+            for expected in [3,1] {let Report::MouseReport(r)=USB_REPORT_CHANNEL.try_receive().unwrap() else {panic!("not mouse");};assert_eq!(r.buttons,expected);}
+            assert!(rmk::input_device::pointing::trackpad::queue_click(1));
+            select(keyboard.run(),Timer::after_millis(35)).await;no_report();
+            keyboard.process_inner(KeyboardEvent::key(1,0,false)).await;
+            let Report::MouseReport(r)=USB_REPORT_CHANNEL.try_receive().unwrap() else {panic!("not mouse");};assert_eq!(r.buttons,0);
+        });
+    }
+    #[test]
+    fn p8_click_queue_is_cancelled_and_pressed_click_always_releases() {
+        let mut fixture=Fixture::new();let keymap=fixture.keymap();let mut keyboard=Keyboard::new(&keymap);
+        block_on(async {
+            assert!(!rmk::input_device::pointing::trackpad::queue_click(3));
+            for reconnect in [false,true] {
+                assert!(rmk::input_device::pointing::trackpad::queue_click(2));
+                if reconnect {rmk::state::set_usb_state(UsbState::Disabled);rmk::state::set_usb_state(UsbState::Configured);USB_REPORT_CHANNEL.clear();} else {rmk::input_device::pointing::trackpad::changed();}
+                select(keyboard.run(),Timer::after_millis(35)).await;no_report();
+            }
+            assert!(rmk::input_device::pointing::trackpad::queue_click(1));
+            select(keyboard.run(),async {
+                let Report::MouseReport(r)=USB_REPORT_CHANNEL.receive().await else {panic!("not mouse");};assert_eq!(r.buttons,1);
+                rmk::input_device::pointing::trackpad::changed();
+                let Report::MouseReport(r)=USB_REPORT_CHANNEL.receive().await else {panic!("not mouse");};assert_eq!(r.buttons,0);
+            }).await;
+        });
+    }
+    #[test]
+    fn p8_two_finger_scroll_emits_wheel_pan_without_cursor_or_lift_click() {
+        use rmk::input_device::pointing::{PointingProcessor,PointingProcessorConfig,PointingProcessorProcessorEventEnum,PointingMode,ScrollConfig};
+        let mut fixture=Fixture::new();let keymap=fixture.keymap();let mut keyboard=Keyboard::new(&keymap);
+        block_on(keyboard.process_inner(KeyboardEvent::key(1,0,true)));USB_REPORT_CHANNEL.clear();
+        let mut processor=PointingProcessor::new(&keymap,PointingProcessorConfig{device_id:1,..Default::default()});
+        processor.set_pointing_mode(PointingMode::Scroll(ScrollConfig{multiplier_x:1,divisor_x:1,multiplier_y:1,divisor_y:1,invert_x:false,invert_y:false}));
+        let mut scroll=super::p8_scroll::Scroll::default();let mut tap=super::p8_tap::Taps::default();tap.restart(true);
+        let frame=|delta:u16,count:u8|{
+            let mut raw=[0;36];for i in 0..3{raw[16+i*8..20+i*8].fill(255);}
+            raw[14]=count;raw[15]=3;
+            for i in 0..usize::from(count){raw[16+i*8..18+i*8].copy_from_slice(&(100+delta).to_le_bytes());raw[18+i*8..20+i*8].copy_from_slice(&(300+i as u16*500+delta).to_le_bytes());}raw
+        };
+        let first=frame(0,2);tap.update(&first,10,768,2304);assert_eq!(scroll.update(&first,768,2304,[48;2],[false,true]),[0;2]);
+        let moved=frame(48,2);assert_eq!(tap.update(&moved,60,768,2304),None);
+        let out=scroll.update(&moved,768,2304,[48;2],[false,true]);assert_eq!(out,[1,1]);tap.reject_click();
+        block_on(async {
+            processor.process(PointingProcessorProcessorEventEnum::Pointing(PointingEvent{device_id:1,axes:[AxisEvent{typ:AxisValType::Rel,axis:Axis::X,value:out[0]},AxisEvent{typ:AxisValType::Rel,axis:Axis::Y,value:out[1]},AxisEvent{typ:AxisValType::Rel,axis:Axis::Z,value:0}]})).await;
+        });
+        let Report::MouseReport(report)=USB_REPORT_CHANNEL.try_receive().unwrap() else {panic!("not mouse");};
+        assert_eq!((report.x,report.y,report.wheel,report.pan,report.buttons),(0,0,-1,1,1));
+        let merged=frame(48,1);
+        assert_eq!(tap.update(&merged,80,768,2304),None);assert!(tap.suppress_cursor());
+        assert_eq!(scroll.update(&merged,768,2304,[48;2],[false,true]),[0;2]);
+        let mut moved_merged=frame(96,1);
+        moved_merged[2..4].copy_from_slice(&48i16.to_le_bytes());
+        let out=scroll.update(&moved_merged,768,2304,[48;2],[false,true]);
+        assert!(scroll.active());assert_eq!(out,[0,1]);
+        block_on(processor.process(PointingProcessorProcessorEventEnum::Pointing(PointingEvent{device_id:1,axes:[AxisEvent{typ:AxisValType::Rel,axis:Axis::X,value:out[0]},AxisEvent{typ:AxisValType::Rel,axis:Axis::Y,value:out[1]},AxisEvent{typ:AxisValType::Rel,axis:Axis::Z,value:0}]})));
+        let Report::MouseReport(report)=USB_REPORT_CHANNEL.try_receive().unwrap() else {panic!("not mouse");};
+        assert_eq!((report.x,report.y,report.wheel,report.pan,report.buttons),(0,0,-1,0,1));
+        assert_eq!(tap.update(&frame(48,0),100,768,2304),None);assert!(!tap.suppress_cursor());no_report();
+    }
+    #[test]
+    fn p8_apply_ack_reports_sensor_values_not_merely_keymap_echo() {
+        let mut fixture=Fixture::new();let keymap=fixture.keymap();
+        block_on(async {
+            let values=super::p8_settings::DEFAULT_CODES;
+            rmk::input_device::pointing::trackpad::status(2,values);
+            let service=HostService::new(&keymap,&RmkConfig::default());
+            let mut request=Request{bytes:[0;32],offset:0};request.bytes[..4].copy_from_slice(&[8,0x43,0x50,1]);
+            let mut reply=Reply::default();
+            select(service.run_session(&mut request,&mut reply),rmk::test_support::drain_flash_channel()).await;
+            assert_eq!(&reply.0[..6],&[8,0x43,0x50,1,2,9]);
+            for i in 0..9 {assert_eq!(&reply.0[8+i*2..10+i*2],&values[i].to_be_bytes());}
+        });
+    }
+
 }

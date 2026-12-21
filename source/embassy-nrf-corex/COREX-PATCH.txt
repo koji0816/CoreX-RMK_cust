@@ -1,0 +1,4 @@
+Embassy nRF 0.11.0, crates.io source checksum 82051f67e8a06a8faebd183f62cfade184c96be68126c5f064abb8223a591ff1
+Upstream commit: 3861d3088da30d40c777dc05d282352e68ec5511
+CoreX change (2026-11-06): scoped enable/wake workaround completion and USB shutdown owned by HAL. No change to endpoints, descriptors or radio drivers.
+See src/usb/transition.rs and src/usb/mod.rs.

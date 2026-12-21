@@ -46,6 +46,8 @@ use rynk as host_usb;
 #[cfg(feature = "vial")]
 use vial as host_usb;
 
+pub mod clocked;
+
 pub(crate) static USB_REMOTE_WAKEUP: Signal<RawMutex, ()> = Signal::new();
 
 // One consumer: the HID writer. Keep a generation as well as a signal, since
@@ -335,7 +337,19 @@ pub(crate) fn new_usb_builder<'d, D: Driver<'d>>(
 ) -> Builder<'d, D> {
     let mut usb_config = embassy_usb::Config::new(keyboard_config.vid, keyboard_config.pid);
     usb_config.manufacturer = Some(keyboard_config.manufacturer);
-    usb_config.product = Some(keyboard_config.product_name);
+    // Distinguish CoreX's wired entry in HID choosers without changing the
+    // shared device identity.
+    usb_config.product = Some(
+        if keyboard_config.manufacturer == "CoreX"
+            && keyboard_config.product_name == "Cornix TB"
+            && keyboard_config.vid == 0x4c4b
+            && keyboard_config.pid == 0x4643
+        {
+            "Cornix TB USB"
+        } else {
+            keyboard_config.product_name
+        },
+    );
     // Informational tag (visible in `lsusb` & co); host discovery keys on the
     // Rynk vendor interface triple, not the serial.
     #[cfg(any(feature = "rynk", all(feature = "dongle", not(feature = "vial"))))]

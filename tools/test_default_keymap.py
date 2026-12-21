@@ -108,7 +108,7 @@ class DefaultKeymapTests(unittest.TestCase):
             self.assertEqual([layer[row][col] for row, col in [(4, 6), (5, 6), (7, 6)]],
                              ['KC_NO'] * 3)
         self.assertEqual([layer[3][6] for layer in self.layers],
-                         ['KC_SPACE', 'KC_NO', 'KC_TRNS', 'KC_TRNS', 'KC_NO', 'KC_NO', 'KC_NO'])
+                         ['KC_SPACE', 'KC_NO', 'KC_TRNS', 'KC_TRNS', 'KC_NO', 'KC_NO', 'KC_NO'] + ['KC_TRNS'] * 3)
 
     def test_bluetooth_uses_left_column_and_no_accidental_peer_reset(self):
         for index in (4, 5):
@@ -122,9 +122,9 @@ class DefaultKeymapTests(unittest.TestCase):
         self.assertEqual(reserved, {0, 1, 2, 3, 5, 6, 7, 11, 17, 26})
 
     def test_encoder_direction_and_buttons_follow_stock(self):
-        for layer in self.preset['encoder_layout']:
+        for layer in self.preset['encoder_layout'][:7]:
             self.assertEqual(layer, [['KC_WH_U', 'KC_WH_D'], ['KC_VOLD', 'KC_VOLU']])
-        for layer in self.config['keymap']['layer']:
+        for layer in self.config['keymap']['layer'][:7]:
             # RMK orders CW then CCW, while Vial stores CCW then CW.
             self.assertEqual(layer['encoders'],
                              [['MouseWheelDown', 'MouseWheelUp'], ['AudioVolUp', 'AudioVolDown']])
@@ -137,10 +137,10 @@ class DefaultKeymapTests(unittest.TestCase):
                      re.findall(r'\((\d+),(\d+)\)', self.config['layout']['map'])]
         self.assertEqual(len(positions), 56)
         self.assertEqual(set(positions), {(row, col) for row in range(8) for col in range(7)})
-        self.assertEqual(self.config['keymap']['layers'], 7)
-        self.assertEqual(len(self.layers), 7)
-        self.assertEqual(len(self.config['keymap']['layer']), 7)
-        self.assertEqual(len(self.preset['encoder_layout']), 7)
+        self.assertEqual(self.config['keymap']['layers'], 10)
+        self.assertEqual(len(self.layers), 10)
+        self.assertEqual(len(self.config['keymap']['layer']), 10)
+        self.assertEqual(len(self.preset['encoder_layout']), 10)
         for index, (preset, config) in enumerate(zip(self.layers, self.config['keymap']['layer'])):
             self.assertEqual([len(row) for row in preset], [7] * 8)
             tokens = config['keys'].split()

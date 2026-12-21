@@ -19,12 +19,15 @@ use const_gen::*;
 use xz2::read::XzEncoder;
 
 fn main() {
+    println!(r#"cargo:rustc-check-cfg=cfg(feature, values("raytac-r-a14", "minew-r-rev1_1", "paw-line-diagnostics", "paw-diagnostics"))"#);
     let raytac = env::var_os("CARGO_FEATURE_RAYTAC_L_REV1").is_some();
     println!("cargo:rerun-if-env-changed=COREX_RAYTAC_APP_BASE");
     println!("cargo:rerun-if-env-changed=KEYBOARD_TOML_PATH");
     if raytac {
         let keyboard = env::var_os("KEYBOARD_TOML_PATH").expect("Use build.sh left");
-        assert_eq!(Path::new(&keyboard).file_name().unwrap(), "keyboard-raytac.toml",
+        assert_eq!(Path::new(&keyboard).file_name().unwrap(), if env::var_os("CARGO_FEATURE_ENCODER_FPC_PORT1").is_some() {
+            "keyboard-raytac-encoder.toml"
+        } else { "keyboard-raytac.toml" },
                    "Raytac GPIO feature requires its matching matrix configuration");
         let base = match env::var("COREX_RAYTAC_APP_BASE").as_deref() {
             Ok("0x26000") => 0x26000,

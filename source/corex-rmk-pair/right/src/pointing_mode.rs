@@ -9,6 +9,8 @@ use rmk::processor::{PollingProcessor, Processor};
 #[processor(subscribe=[LayerChangeEvent, PointingEvent])]
 pub struct PointingModeController<'a, const N: usize> {
     keymap: &'a KeyMap<'a>,
+    #[cfg(feature="left-modules")]
+    remote: crate::left_modules::Remote<'a>,
     outputs: [PointingProcessor<'a>; N],
     scrolling: bool,
     last: Option<PointingMode>,
@@ -33,6 +35,8 @@ impl<const N: usize> PollingProcessor for PointingModeController<'_, N> {
         loop {
             match select(rmk::keymap::wait_for_keymap_change(), events.next_event()).await {
                 Either::First(()) => {
+                    #[cfg(feature="left-modules")]
+                    self.remote.sync();
                     gesture::cancel();
                     self.refresh().await;
                 }
@@ -56,6 +60,8 @@ impl<'a, const N: usize> PointingModeController<'a, N> {
         );
         Self {
             keymap,
+            #[cfg(feature="left-modules")]
+            remote: crate::left_modules::Remote::new(keymap),
             outputs: core::array::from_fn(|device_id| PointingProcessor::new(
                 keymap,
                 PointingProcessorConfig {
@@ -124,6 +130,11 @@ impl<'a, const N: usize> PointingModeController<'a, N> {
     }
     async fn on_pointing_event(&mut self, mut event: PointingEvent) {
         let device_id = usize::from(event.device_id);
+        #[cfg(feature="left-modules")]
+        if device_id >= 2 {
+            self.remote.process(event).await;
+            return;
+        }
         if device_id >= N {
             return;
         }

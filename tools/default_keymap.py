@@ -16,7 +16,7 @@ PRESET = ROOT / 'keymaps/CoreX-Cornix-default.vil'
 # Keep existing mouse/scroll/BLE layer numbers valid for previously saved layouts.
 LAYERS = {0: 0, 1: 1, 2: 5, 3: 4, 4: 6}
 NAMES = ['Cornix base', 'Cornix numbers', 'Mouse', 'Scroll', 'Bluetooth',
-         'Cornix Bluetooth alternate', 'Cornix spare']
+         'Cornix Bluetooth alternate', 'Cornix spare', 'Custom 7', 'Custom 8', 'Custom 9']
 SETTINGS = {(0, 6): 'USER11', (1, 6): 'USER26', (2, 6): 'USER17'}
 
 
@@ -86,13 +86,18 @@ def generate():
                            (0,2,'USER03'), (0,1,'USER06'), (0,0,'USER05'),
                            (1,5,'USER07')]:
         layout[6][row][col] = code
+    # New layers fall through to the user's existing layout; virtual settings stay empty.
+    for index in range(7, len(NAMES)):
+        layout[index] = [['KC_TRNS'] * 7 for _ in range(8)]
+        for row, col in [(0,6),(1,6),(2,6),(4,6),(5,6),(7,6)]:
+            layout[index][row][col] = 'KC_NO'
     # Vial uses [CCW,CW], and CoreX's encoder index is right first.
     encoder = [stock['encoder_layout'][0][1], stock['encoder_layout'][0][0]]
     return {
         'version': 1,
         'uid': int.from_bytes(b'CoreXPR1', 'little'),
         'layout': layout,
-        'encoder_layout': [copy.deepcopy(encoder) for _ in NAMES],
+        'encoder_layout': [copy.deepcopy(encoder) if i < 7 else [['KC_NO','KC_NO'],['KC_NO','KC_NO']] for i in range(len(NAMES))],
         'layout_options': 0,
         'vial_protocol': 6,
         'via_protocol': 9,

@@ -88,6 +88,8 @@ async fn manage_sleep_state(idle_timeout: Duration) -> ! {
         info!("Entering sleep mode");
         SLEEPING_STATE.store(true, Ordering::Release);
         crate::input_device::pointing::gesture::cancel();
+        #[cfg(feature = "corex_p8")]
+        crate::input_device::pointing::trackpad::cancel();
         publish_event(SleepStateEvent::new(true));
 
         // Asleep: only activity wakes us; further sleep requests change nothing.

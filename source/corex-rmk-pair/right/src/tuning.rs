@@ -19,10 +19,31 @@ pub fn aml_enabled(keymap: &KeyMap<'_>) -> bool {
     crate::tuning_values::aml_enabled_from_id(id)
 }
 pub fn read(keymap: &KeyMap<'_>) -> Tuning {
-    Tuning::from_ids(CELLS.map(|(row,col)| match keymap.action_at_pos(0,row,col) {
-        KeyAction::Single(Action::User(id)) => Some(id),
-        _ => None,
-    }))
+    read_cells(keymap, CELLS)
+}
+
+// These positions have no physical key in the stock-left/R-A14 layout.
+// Only the distinct YDX trial identity interprets them as settings. Old values
+// are never overwritten on boot: unrecognized values fall back to defaults.
+#[cfg(feature = "ydx-port1")]
+pub const TRACKPOINT_CELLS: [(u8, u8); 2] = [(4, 6), (5, 6)];
+
+pub fn read_device(keymap: &KeyMap<'_>, device: usize) -> Tuning {
+    #[cfg(feature = "ydx-port1")]
+    if device == 1 {
+        return read_cells(keymap, TRACKPOINT_CELLS);
+    }
+    let _ = device;
+    read(keymap)
+}
+
+fn read_cells(keymap: &KeyMap<'_>, cells: [(u8, u8); 2]) -> Tuning {
+    Tuning::from_ids(
+        cells.map(|(row, col)| match keymap.action_at_pos(0, row, col) {
+            KeyAction::Single(Action::User(id)) => Some(id),
+            _ => None,
+        }),
+    )
 }
 
 pub fn scroll_inversion(keymap: &KeyMap<'_>) -> (bool, bool) {

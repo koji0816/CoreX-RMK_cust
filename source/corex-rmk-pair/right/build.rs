@@ -19,13 +19,22 @@ use const_gen::*;
 use xz2::read::XzEncoder;
 
 fn main() {
+    println!(r#"cargo:rustc-check-cfg=cfg(feature, values("raytac-l-rev1"))"#);
     let raytac = env::var_os("CARGO_FEATURE_RAYTAC_R_A14").is_some();
     println!("cargo:rerun-if-env-changed=COREX_RAYTAC_APP_BASE");
     println!("cargo:rerun-if-env-changed=KEYBOARD_TOML_PATH");
+    let minew = env::var_os("CARGO_FEATURE_MINEW_R_REV1_1").is_some();
     if raytac {
         let keyboard = env::var_os("KEYBOARD_TOML_PATH").expect("Use build.sh");
-        assert_eq!(Path::new(&keyboard).file_name().unwrap(), "keyboard-raytac.toml",
-                   "Raytac GPIO feature requires its matching matrix configuration");
+        let encoder = env::var_os("CARGO_FEATURE_ENCODER_FPC_PORT1").is_some();
+        let config = match (minew, encoder) {
+            (true, true) => "keyboard-minew-encoder.toml",
+            (true, false) => "keyboard-minew.toml",
+            (false, true) => "keyboard-raytac-encoder.toml",
+            (false, false) => "keyboard-raytac.toml",
+        };
+        assert_eq!(Path::new(&keyboard).file_name().unwrap(), config,
+                   "Board GPIO feature requires its matching matrix configuration");
     }
     // Generate vial config at the root of project
     println!("cargo:rerun-if-changed=vial.json");
@@ -59,6 +68,9 @@ fn main() {
 
     println!("cargo:rerun-if-changed=keyboard.toml");
     println!("cargo:rerun-if-changed=keyboard-raytac.toml");
+    println!("cargo:rerun-if-changed=keyboard-minew.toml");
+    println!("cargo:rerun-if-changed=keyboard-minew-encoder.toml");
+    println!("cargo:rerun-if-changed=keyboard-raytac-encoder.toml");
 
     // Specify linker arguments.
 
@@ -88,13 +100,23 @@ fn generate_vial_config(raytac: bool) {
         Err(e) => println!("Cannot find vial.json {:?}: {}", p, e),
     };
 
-    let vial_cfg = json::stringify(json::parse(&content).unwrap());
+    let mut definition = json::parse(&content).unwrap();
+    let trackpoint = env::var_os("CARGO_FEATURE_YDX_PORT1").is_some();
+    if trackpoint {
+        assert!(raytac);
+        definition["name"] = "CoreX PAW + YDX (bench)".into();
+        definition["layouts"]["keymap"].push(json::array![
+            json::object! { "r": 0, "rx": 0, "ry": 7, "x": 0, "y": 0, "w": 2 }, "4,6",
+            json::object! { "w": 2 }, "5,6"
+        ]).unwrap();
+    }
+    let vial_cfg = json::stringify(definition);
     let mut keyboard_def_compressed: Vec<u8> = Vec::new();
     XzEncoder::new(vial_cfg.as_bytes(), 6)
         .read_to_end(&mut keyboard_def_compressed)
         .unwrap();
 
-    let keyboard_id: Vec<u8> = if raytac { b"CoreXRY1".to_vec() } else { b"CoreXPR1".to_vec() };
+    let keyboard_id: Vec<u8> = if trackpoint { b"CoreXTP1".to_vec() } else if env::var_os("CARGO_FEATURE_IQS_P8_PORT1_PAW").is_some() { b"CoreXP81".to_vec() } else if raytac { b"CoreXRY1".to_vec() } else { b"CoreXPR1".to_vec() };
     let const_declarations = [
         const_declaration!(pub VIAL_KEYBOARD_DEF = keyboard_def_compressed),
         const_declaration!(pub VIAL_KEYBOARD_ID = keyboard_id),

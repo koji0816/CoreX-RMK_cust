@@ -6,6 +6,7 @@ product_id = 0x4643
 manufacturer = "CoreX"
 chip = "nrf52840"
 [rmk]
+morse_max_num = 32
 combo_max_num = 32
 # CoreX default; Cornix documents the behavior, not its exact idle duration.
 split_central_sleep_timeout_seconds = 300
@@ -24,7 +25,7 @@ map = """
 (7,0) (7,1) (7,2) (7,3) (7,4) (7,5) (7,6)
 """
 [keymap]
-layers = 7
+layers = 10
 [[keymap.layer]]
 name = "Cornix base"
 keys = """
@@ -123,6 +124,48 @@ No No No No No No AudioMute
 No No No No No No No
 """
 encoders = [["MouseWheelDown", "MouseWheelUp"], ["AudioVolUp", "AudioVolDown"]]
+[[keymap.layer]]
+name = "Custom 7"
+keys = """
+_ _ _ _ _ _
+_ _ _ _ _ _
+_ _ _ _ _ _
+_ _ _ _ _ _
+No No No _
+_ _ _ _ _ _ No
+_ _ _ _ _ _ No
+_ _ _ _ _ _ _
+_ _ _ _ _ _ No
+"""
+encoders = [["No", "No"], ["No", "No"]]
+[[keymap.layer]]
+name = "Custom 8"
+keys = """
+_ _ _ _ _ _
+_ _ _ _ _ _
+_ _ _ _ _ _
+_ _ _ _ _ _
+No No No _
+_ _ _ _ _ _ No
+_ _ _ _ _ _ No
+_ _ _ _ _ _ _
+_ _ _ _ _ _ No
+"""
+encoders = [["No", "No"], ["No", "No"]]
+[[keymap.layer]]
+name = "Custom 9"
+keys = """
+_ _ _ _ _ _
+_ _ _ _ _ _
+_ _ _ _ _ _
+_ _ _ _ _ _
+No No No _
+_ _ _ _ _ _ No
+_ _ _ _ _ _ No
+_ _ _ _ _ _ _
+_ _ _ _ _ _ No
+"""
+encoders = [["No", "No"], ["No", "No"]]
 [ble]
 enabled = true
 # Maximum nRF52840 TX power for advertising and connected links.
@@ -155,7 +198,7 @@ reset_timeout_on_key = true
 
 # Explicit space for the manually registered sensor and pointing processors.
 [event.layer_change]
-subs = 4
+subs = 5
 [event.sleep_state]
 subs = 4
 [event.pointing]
@@ -222,9 +265,15 @@ debounce_ms = 5
 subs = 8
 [event.battery_status]
 subs = 4
+[event.battery_adc]
+# Battery processor + display-only near-full estimate.
+subs = 2
 [event.peripheral_connected]
 subs = 2
 [event.central_connected]
 subs = 2
 [event.peripheral_battery]
+subs = 4
+
+[event.led_indicator]
 subs = 4

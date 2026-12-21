@@ -1,4 +1,8 @@
 use crate::paw_wire::{PawWire, Wire};
+#[cfg(feature="raytac-l-rev1")]
+type HostMap<'a> = ();
+#[cfg(not(feature="raytac-l-rev1"))]
+type HostMap<'a> = rmk::keymap::KeyMap<'a>;
 use crate::paw3222_schedule::{MotionSchedule, Wait};
 use embassy_nrf::gpio::{Flex, Input, Output, OutputDrive, Pull};
 use embassy_time::{Duration, Instant, Timer};
@@ -9,7 +13,7 @@ use rmk::event::{
 use rmk::macros::processor;
 use rmk::processor::{PollingProcessor, Processor};
 
-pub const SENSOR_COUNT: usize = if cfg!(feature = "raytac-r-a14") { 2 } else { 1 };
+pub const SENSOR_COUNT: usize = if cfg!(all(feature = "raytac-r-a14", not(feature = "encoder-fpc-port1"))) { 2 } else { 1 };
 
 /// One registration keeps board-specific pins inside the initializer's cfg
 /// blocks. Each sensor still owns its IRQ wait, sleep subscription and retry
@@ -44,6 +48,10 @@ pub struct GpioWire {
     pub sdio: Flex<'static>,
 }
 impl Wire for GpioWire {
+    // The published PAW3222 transaction gives the sensor 10 us to turn
+    // SDIO around. Preserve the established timing on other boards.
+    const READ_TURNAROUND_US: u32 = if cfg!(feature = "minew-r-rev1_1") { 10 } else { 4 };
+
     fn clock(&mut self, h: bool) {
         if h {
             self.sck.set_high()
@@ -73,13 +81,32 @@ impl Wire for GpioWire {
     }
 }
 
+/// Own all three bus signals together so every register read and write is
+/// framed by the same NCS pin. The routed PAW carrier connects FPC pin 1 to NCS.
+struct SensorWire {
+    gpio: GpioWire,
+    ncs: Flex<'static>,
+}
+impl Wire for SensorWire {
+    const READ_TURNAROUND_US: u32 = GpioWire::READ_TURNAROUND_US;
+    const FRAMED: bool = cfg!(feature = "minew-r-rev1_1");
+
+    fn select(&mut self, active: bool) {
+        if active { self.ncs.set_low(); } else { self.ncs.set_high(); }
+    }
+    fn clock(&mut self, high: bool) { self.gpio.clock(high); }
+    fn output(&mut self, enabled: bool) { self.gpio.output(enabled); }
+    fn data(&mut self, high: bool) { self.gpio.data(high); }
+    fn sample(&mut self) -> bool { self.gpio.sample() }
+    fn delay_us(&mut self, us: u32) { self.gpio.delay_us(us); }
+}
+
 #[processor(subscribe = [SleepStateEvent])]
 pub struct Paw3222<'a> {
-    keymap: &'a rmk::keymap::KeyMap<'a>,
+    keymap: &'a HostMap<'a>,
     device_id: u8,
-    bus: PawWire<GpioWire>,
+    bus: PawWire<SensorWire>,
     motion: Input<'static>,
-    _chip_select_or_aux: Output<'static>,
     _battery_enable: Option<Output<'static>>,
     _j3_reset: Option<Input<'static>>,
     ready: bool,
@@ -91,20 +118,26 @@ pub struct Paw3222<'a> {
 }
 impl<'a> Paw3222<'a> {
     pub fn new(
-        keymap: &'a rmk::keymap::KeyMap<'a>,
+        keymap: &'a HostMap<'a>,
         device_id: u8,
         bus: GpioWire,
         motion: Input<'static>,
-        chip_select_or_aux: Output<'static>,
+        mut chip_select_or_aux: Flex<'static>,
         battery_enable: Option<Output<'static>>,
         j3_reset: Option<Input<'static>>,
     ) -> Self {
+        chip_select_or_aux.set_low();
+        #[cfg(feature = "minew-r-rev1_1")]
+        // Nordic S0D1: drive LOW, release HIGH with a weak pull-up. Never
+        // push-pull HIGH against an older carrier that straps this line LOW.
+        chip_select_or_aux.set_as_input_output(Pull::Up, OutputDrive::Standard0Disconnect1);
+        #[cfg(not(feature = "minew-r-rev1_1"))]
+        chip_select_or_aux.set_as_output(OutputDrive::Standard);
         Self {
             keymap,
             device_id,
-            bus: PawWire(bus),
+            bus: PawWire(SensorWire { gpio: bus, ncs: chip_select_or_aux }),
             motion,
-            _chip_select_or_aux: chip_select_or_aux,
             _battery_enable: battery_enable,
             _j3_reset: j3_reset,
             ready: false,
@@ -116,12 +149,12 @@ impl<'a> Paw3222<'a> {
         }
     }
     fn port(&self) -> &'static str {
-        if self.device_id == 0 { "J4" } else { "J3" }
+        if self.device_id == 0 || cfg!(feature="raytac-l-rev1") { "J4" } else { "J3" }
     }
     async fn on_sleep_state_event(&mut self, event: SleepStateEvent) {
         self.sleeping = event.0;
-        // Keep rest modes, power and motion detection alive. With NCS tied LOW,
-        // forcing power-down can strand the sensor until its supply is cut.
+        // Keep rest modes, power and motion detection alive. A carrier can
+        // strap NCS LOW, making recovery from forced power-down unreliable.
         // A normal wake must NOT reset the sensor or drain its first movement.
         log::info!(
             "PAW3222 {} {}: motion IRQ armed, sensor power retained", self.port(),
@@ -133,23 +166,41 @@ impl<'a> Paw3222<'a> {
             if Instant::now() < self.retry_at {
                 return;
             }
+            // Requiring a valid ID before resetting strands a sensor that
+            // did not start cleanly. Retry the complete reset/probe sequence
+            // on Minew, asynchronously so the other port keeps running.
+            #[cfg(feature = "minew-r-rev1_1")]
+            let id = self.bus.reset_and_probe(Timer::after_millis).await;
+            #[cfg(not(feature = "minew-r-rev1_1"))]
             let id = self.bus.read(0x00);
             if id != 0x30 {
+                #[cfg(all(feature = "minew-r-rev1_1", feature = "paw-line-diagnostics"))]
+                {
+                    crate::paw_line_diagnostics::probe(self.device_id, &mut self.bus.0.gpio).await;
+                    self.retry_at = Instant::now() + Duration::from_secs(2);
+                    return;
+                }
                 self.attempts = self.attempts.saturating_add(1);
-                if self.attempts == 1 || self.attempts == 10 {
+                if self.attempts == 1 || self.attempts == 10 || cfg!(feature = "paw-diagnostics") {
                     log::warn!("PAW3222 {} ID={id:02x}, expected 30; no motion output", self.port());
                 }
                 self.retry_at = Instant::now()
-                    + embassy_time::Duration::from_millis(if self.attempts < 10 {
+                    + embassy_time::Duration::from_millis(if cfg!(feature = "minew-r-rev1_1") {
+                        // Missing modules must not be reset in a tight loop.
+                        2000
+                    } else if self.attempts < 10 {
                         100
                     } else {
                         2000
                     });
                 return;
             }
-            let cfg = self.bus.read(0x06);
-            self.bus.write(0x06, cfg | 0x80);
-            Timer::after_millis(2).await;
+            #[cfg(not(feature = "minew-r-rev1_1"))]
+            {
+                let cfg = self.bus.read(0x06);
+                self.bus.write(0x06, cfg | 0x80);
+                Timer::after_millis(2).await;
+            }
             self.bus.write(0x09, 0x5a);
             let op = self.bus.read(0x05);
             self.bus.write(0x05, op | 0x18);
@@ -159,7 +210,9 @@ impl<'a> Paw3222<'a> {
             }
             let check = self.bus.read(0x00);
             if check != 0x30 {
-                self.retry_at = Instant::now() + embassy_time::Duration::from_millis(100);
+                self.retry_at = Instant::now() + embassy_time::Duration::from_millis(
+                    if cfg!(feature = "minew-r-rev1_1") { 2000 } else { 100 }
+                );
                 return;
             }
             self.ready = true;
@@ -189,6 +242,7 @@ impl<'a> Paw3222<'a> {
         // already-scaled cursor data as scrolling (or the reverse).
         // Apply Vial's persisted AML setting before any motion subscriber sees
         // this sample. No 50ms settings timer is needed while the ball is idle.
+        #[cfg(not(feature="raytac-l-rev1"))]
         rmk::set_auto_mouse_layer_enabled(crate::tuning::aml_enabled(self.keymap));
         publish_event(PointingEvent {
             device_id: self.device_id,

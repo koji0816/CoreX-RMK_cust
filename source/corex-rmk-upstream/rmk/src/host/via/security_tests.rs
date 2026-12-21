@@ -106,6 +106,7 @@ fn tick(service: &VialService<'_>) -> ViaReport {
 fn unlock(service: &VialService<'_>) {
     send(service, &[0xfe, 6]);
     hold(service, true);
+    send(service, &[0xfe, 7]);
     for _ in 0..50 {
         tick(service);
     }
@@ -170,7 +171,7 @@ fn physical_unlock_requires_start_sustained_hold_and_reports_completion_without_
 }
 
 #[test]
-fn released_challenge_key_or_expired_poll_window_resets_unlock() {
+fn released_challenge_key_restarts_the_hold() {
     with_service(|service| {
         hold(service, true);
         send(service, &[0xfe, 6]);
@@ -180,16 +181,102 @@ fn released_challenge_key_or_expired_poll_window_resets_unlock() {
         service.ctx.keymap.update_matrix_state(&KeyboardEvent::key(3, 4, false));
         assert_eq!(tick(service).input_data[2], 50);
         hold(service, true);
+        send(service, &[0xfe, 7]);
         for _ in 0..49 {
             tick(service);
         }
         assert!(!service.is_unlocked());
-        MockDriver::get().advance(Duration::from_millis(501));
-        assert_eq!(send(service, &[0xfe, 7]).input_data[1], 0);
-        for _ in 0..50 {
-            tick(service);
+        assert_eq!(&tick(service).input_data[..3], &[1, 0, 0]);
+    });
+}
+
+#[test]
+fn vial_gui_200ms_polls_complete_a_five_second_hold() {
+    with_service(|service| {
+        hold(service, true);
+        send(service, &[0xfe, 6]);
+        for _ in 0..24 {
+            MockDriver::get().advance(Duration::from_millis(200));
+            assert_eq!(send(service, &[0xfe, 7]).input_data[0], 0);
         }
-        assert!(!service.is_unlocked(), "an expired challenge needs a fresh start");
+        MockDriver::get().advance(Duration::from_millis(200));
+        assert_eq!(&send(service, &[0xfe, 7]).input_data[..3], &[1, 0, 0]);
+    });
+}
+
+#[test]
+fn short_poll_pause_preserves_the_continuous_hold() {
+    with_service(|service| {
+        hold(service, true);
+        send(service, &[0xfe, 6]);
+        for _ in 0..20 { tick(service); }
+        MockDriver::get().advance(Duration::from_millis(800));
+        assert_eq!(&send(service, &[0xfe, 7]).input_data[..3], &[0, 1, 22]);
+        for _ in 0..21 { tick(service); }
+        assert!(!service.is_unlocked());
+        assert_eq!(&tick(service).input_data[..3], &[1, 0, 0]);
+    });
+}
+
+#[test]
+fn expired_poll_resets_progress_and_retries_without_reopening_vial() {
+    with_service(|service| {
+        hold(service, true);
+        send(service, &[0xfe, 6]);
+        for _ in 0..49 { tick(service); }
+        MockDriver::get().advance(Duration::from_millis(2001));
+        assert_eq!(send(service, &[0xfe, 5]).input_data[1], 0);
+        assert_eq!(&send(service, &[0xfe, 7]).input_data[..3], &[0, 1, 50]);
+        for _ in 0..49 { tick(service); }
+        assert!(!service.is_unlocked());
+        assert_eq!(&tick(service).input_data[..3], &[1, 0, 0]);
+    });
+}
+
+#[test]
+fn release_and_repress_between_polls_requires_a_new_full_hold() {
+    with_service(|service| {
+        hold(service, true);
+        send(service, &[0xfe, 6]);
+        for _ in 0..49 { tick(service); }
+        service.ctx.keymap.update_matrix_state(&KeyboardEvent::key(3, 4, false));
+        service.ctx.keymap.update_matrix_state(&KeyboardEvent::key(3, 4, true));
+        assert_eq!(&tick(service).input_data[..3], &[0, 1, 50]);
+        for _ in 0..49 { tick(service); }
+        assert!(!service.is_unlocked());
+        assert_eq!(&tick(service).input_data[..3], &[1, 0, 0]);
+    });
+}
+
+#[test]
+fn unrelated_key_release_does_not_interrupt_the_unlock_hold() {
+    with_service(|service| {
+        hold(service, true);
+        send(service, &[0xfe, 6]);
+        for _ in 0..49 { tick(service); }
+        service.ctx.keymap.update_matrix_state(&KeyboardEvent::key(1, 1, true));
+        service.ctx.keymap.update_matrix_state(&KeyboardEvent::key(1, 1, false));
+        assert_eq!(&tick(service).input_data[..3], &[1, 0, 0]);
+    });
+}
+
+#[test]
+fn hold_before_start_and_rapid_polls_cannot_shorten_unlock() {
+    with_service(|service| {
+        hold(service, true);
+        MockDriver::get().advance(Duration::from_secs(60));
+        send(service, &[0xfe, 6]);
+        for _ in 0..99 {
+            MockDriver::get().advance(Duration::from_millis(50));
+            assert_eq!(send(service, &[0xfe, 7]).input_data[0], 0);
+        }
+        MockDriver::get().advance(Duration::from_millis(49));
+        assert_eq!(&send(service, &[0xfe, 7]).input_data[..3], &[0, 1, 1]);
+        MockDriver::get().advance(Duration::from_millis(1));
+        assert_eq!(&send(service, &[0xfe, 7]).input_data[..3], &[1, 0, 0]);
+        send(service, &[0xfe, 8]);
+        for _ in 0..60 { tick(service); }
+        assert!(!service.is_unlocked(), "Lock cancels automatic retry too");
     });
 }
 

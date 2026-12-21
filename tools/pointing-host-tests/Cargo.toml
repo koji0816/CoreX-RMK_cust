@@ -7,9 +7,10 @@ publish = false
 [features]
 default = ["raytac-r-a14"]
 raytac-r-a14 = []
+ydx-port1 = ["raytac-r-a14"]
 
 [dependencies]
-rmk = { path = "../../source/corex-rmk-upstream/rmk", default-features = false, features = ["std", "log", "_ble", "split", "vial", "host_lock"] }
+rmk = { path = "../../source/corex-rmk-upstream/rmk", default-features = false, features = ["std", "log", "_ble", "split", "vial", "host_lock", "corex_p8"] }
 embassy-time = "0.5"
 embassy-futures = "0.1"
 embedded-io-async = "0.7"

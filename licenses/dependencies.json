@@ -2035,8 +2035,6 @@
     "source": "registry+https://github.com/rust-lang/crates.io-index",
     "checksum": "82051f67e8a06a8faebd183f62cfade184c96be68126c5f064abb8223a591ff1",
     "lockfiles": [
-      "source/corex-rmk-pair/right/Cargo.lock",
-      "source/corex-rmk-pair/left/Cargo.lock",
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {

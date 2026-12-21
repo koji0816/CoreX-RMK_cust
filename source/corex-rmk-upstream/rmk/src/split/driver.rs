@@ -80,6 +80,8 @@ fn update_slot(id: usize, f: impl FnOnce(&mut PeripheralSlot)) -> bool {
 
 /// Latch peripheral `id`'s connected state and broadcast the change.
 pub(crate) fn set_peripheral_connected(id: usize, connected: bool) {
+    #[cfg(feature = "corex_modules")]
+    if id == 0 && !connected { super::modules::disconnected(); }
     if update_slot(id, |s| s.connected = connected) {
         if !connected { crate::input_device::pointing::gesture::cancel(); }
         publish_event(PeripheralConnectedEvent { id, connected });
@@ -292,6 +294,7 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
                     e = layer_sub.next_event().fuse() => SplitMessage::Layer(e.0),
                     e = connection_sub.next_event().fuse() => SplitMessage::ConnectionStatus(e.0),
                     with_feature("_ble"): _ = super::ble::central::wait_for_link_reset(self.id).fuse() => SplitMessage::ClearPeer,
+                    with_feature("corex_modules"): data = super::modules::downlink().fuse() => SplitMessage::CorexModule(data),
                     e = sleep_sub.next_event().fuse() => SplitMessage::SleepState(e.0),
                     with_feature("display"): e = wpm_sub.next_event().fuse() => SplitMessage::Wpm(e.0),
                     with_feature("display"): e = modifier_sub.next_event().fuse() => SplitMessage::Modifier(e.modifier.into_bits()),
@@ -364,6 +367,8 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
             },
             // Non-key events are drop-on-full to keep the split read loop responsive.
             SplitMessage::Pointing(e) => publish_event(e),
+            #[cfg(feature = "corex_modules")]
+            SplitMessage::CorexModule(data) => super::modules::receive_status(data),
             #[cfg(feature = "_ble")]
             SplitMessage::BatteryStatus(state) => set_peripheral_battery(self.id, state.0),
             #[cfg(feature = "dfu_split")]

@@ -203,7 +203,7 @@ impl<'a> VialService<'a> {
                     "Setting keycode: 0x{:02X} at ({},{}), layer {} as {:?}",
                     keycode, row, col, layer, action
                 );
-                let _ = self.ctx.set_action(layer, row, col, action).await;
+                if self.ctx.set_action(layer, row, col, action).await.is_err() { reject(report); }
             }
             ViaCommand::DynamicKeymapReset => {
                 warn!("Dynamic keymap reset -- not supported")
@@ -213,6 +213,16 @@ impl<'a> VialService<'a> {
                 warn!("Custom set value -- not supported")
             }
             ViaCommand::CustomGetValue => {
+                #[cfg(all(feature = "corex_modules",feature="split"))]
+                if report.output_data[1..4] == [0x43, 0x4c, 1] {
+                    crate::split::modules::report(&mut report.input_data);
+                    return;
+                }
+                #[cfg(feature = "corex_p8")]
+                if report.output_data[1..4] == [0x43, 0x50, 1] {
+                    crate::input_device::pointing::trackpad::report(&mut report.input_data);
+                    return;
+                }
                 // backlight/rgblight/rgb matrix/led matrix/audio settings here
                 warn!("Custom get value -- not supported")
             }
@@ -344,10 +354,9 @@ impl<'a> VialService<'a> {
                     let action = from_via_keycode(via_keycode);
                     let flat_index = offset as usize / 2 + i;
                     let (layer, in_layer) = (flat_index / (rows * cols), flat_index % (rows * cols));
-                    let _ = self
-                        .ctx
-                        .set_action(layer as u8, (in_layer / cols) as u8, (in_layer % cols) as u8, action)
-                        .await;
+                    if self.ctx.set_action(layer as u8, (in_layer / cols) as u8, (in_layer % cols) as u8, action).await.is_err() {
+                        reject(report); return;
+                    }
                     idx += 2;
                 }
             }

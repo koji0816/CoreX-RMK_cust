@@ -549,7 +549,9 @@ async fn gatt_events_task(server: &Server<'_>, conn: &GattConnection<'_, '_, Def
                             }
                         }
 
-                        if encrypted || battery_service::is_battery_read_handle(server, event.handle()) {
+                        if battery_service::is_unavailable_battery_value(server, event.handle()) {
+                            Some(AttErrorCode::UNLIKELY_ERROR)
+                        } else if encrypted || battery_service::is_battery_read_handle(server, event.handle()) {
                             None
                         } else {
                             Some(AttErrorCode::INSUFFICIENT_ENCRYPTION)

@@ -10,8 +10,21 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [features]
+left-modules = ["rmk/corex_modules", "rmk/corex_p8"]
 # The manufactured MDBT50Q board has a different matrix and active-low RGBs.
 raytac-r-a14 = []
+encoder-fpc-port1 = ["raytac-r-a14"]
+# Rev1.1 shares the dual-port layout and RGB behavior; GPIOs are board-specific.
+minew-r-rev1_1 = ["raytac-r-a14"]
+# Cornix P8 cursor bring-up on NEW Raytac right Port2. Opt-in only.
+iqs-p8-port2 = ["raytac-r-a14"]
+# Port1 IQS9151 scroll pad + Port2 PAW3222 cursor.
+iqs-p8-port1-paw = ["raytac-r-a14", "rmk/corex_p8"]
+ydx-port1 = ["raytac-r-a14"]
+p8-quiet = ["log/release_max_level_warn"]
+battery-diagnostics = ["rmk/battery_diagnostics"]
+paw-diagnostics = []
+paw-line-diagnostics = ["paw-diagnostics"]
 
 [dependencies]
 rmk = { path = "../../corex-rmk-upstream/rmk", default-features = false, features = ["usb_log", "storage", "vial", "host_lock", "async_matrix", "nrf52840_ble", "adafruit_bl", "split"] }
@@ -45,7 +58,7 @@ embassy-executor = { version = "0.10", features = [
     "platform-cortex-m",
     "executor-thread",
 ] }
-log = { version = "0.4", features = ["max_level_info", "release_max_level_info"] }
+log = { version = "0.4", features = ["max_level_info"] }
 defmt = "1"
 defmt-rtt = "1"
 panic-probe = { version = "1", features = ["print-defmt"] }
@@ -77,3 +90,7 @@ debug = true            # no overhead for bare-metal
 opt-level = "z"         # optimize for binary size
 overflow-checks = false
 lto = "fat"
+
+# CoreX: USB transition cleanup is owned by the HAL, not generated register writes.
+[patch.crates-io]
+embassy-nrf = { path = "../../embassy-nrf-corex" }

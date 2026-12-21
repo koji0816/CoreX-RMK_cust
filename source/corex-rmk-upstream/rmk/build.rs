@@ -24,7 +24,7 @@ fn main() {
     // Physical host authorization adds only volatile state and command guards.
     // It changes no serialized StorageValue variant or field. Keep existing
     // CoreX layouts and bonds when enabling this runtime-only feature.
-    features.retain(|feature| feature != "host_lock");
+    features.retain(|feature| !matches!(feature.as_str(), "host_lock" | "corex_modules" | "corex_p8" | "battery_diagnostics"));
     println!("cargo:rerun-if-env-changed=COREX_BOARD");
     println!("cargo:rustc-env=COREX_BOARD={}", std::env::var("COREX_BOARD").unwrap_or_default());
     println!("cargo:rerun-if-env-changed=COREX_FIRMWARE_VERSION");

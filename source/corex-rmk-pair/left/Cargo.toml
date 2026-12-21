@@ -10,6 +10,9 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [features]
+left-modules = ["raytac-l-rev1", "rmk/corex_modules"]
+encoder-fpc-port1 = ["left-modules"]
+iqs-p8-port1-paw = ["left-modules","log/release_max_level_warn"]
 raytac-l-rev1 = []
 
 [dependencies]
@@ -44,7 +47,7 @@ embassy-executor = { version = "0.10", features = [
     "platform-cortex-m",
     "executor-thread",
 ] }
-log = { version = "0.4", features = ["max_level_info", "release_max_level_info"] }
+log = { version = "0.4", features = ["max_level_info"] }
 defmt = "1"
 defmt-rtt = "1"
 panic-probe = { version = "1", features = ["print-defmt"] }
@@ -76,3 +79,7 @@ debug = true            # no overhead for bare-metal
 opt-level = "z"         # optimize for binary size
 overflow-checks = false
 lto = "fat"
+
+# CoreX: USB transition cleanup is owned by the HAL, not generated register writes.
+[patch.crates-io]
+embassy-nrf = { path = "../../embassy-nrf-corex" }

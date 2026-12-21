@@ -18,7 +18,7 @@ LOCKFILES = (
 )
 LOCAL_PACKAGES = {
     "corex-pair-left", "corex-pair-right", "corex-pointing-host-tests",
-    "rmk", "rmk-config", "rmk-macro", "rmk-types",
+    "rmk", "rmk-config", "rmk-macro", "rmk-types", "embassy-nrf",
 }
 
 
@@ -74,6 +74,12 @@ def main():
             memberships.setdefault(key, []).append(name)
     require(locals_found == LOCAL_PACKAGES,
             f"Local source inventory changed: {locals_found ^ LOCAL_PACKAGES}")
+
+    vendor = ROOT / "source/embassy-nrf-corex"
+    provenance = json.loads((vendor / "COREX-LICENSES.json").read_text())
+    for name, expected in provenance["sha256"].items():
+        require(digest((vendor / name).read_bytes()) == expected,
+                f"Vendored HAL notice mismatch: {name}")
 
     records = json.loads((ROOT / "licenses/dependencies.json").read_text())
     inventory = {(entry["name"], entry["version"]): entry for entry in records}

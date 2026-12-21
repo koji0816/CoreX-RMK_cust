@@ -123,7 +123,7 @@ impl BatteryProcessor {
     }
 
     #[cfg(feature = "_ble")]
-    fn get_battery_percent(&self, val: u16) -> u8 {
+    fn get_battery_percent(&self, val: u16) -> Option<u8> {
         // Avoid overflow
         let val = val as i64;
 
@@ -137,28 +137,26 @@ impl BatteryProcessor {
         // v_adc = v_bat * measured / total => val = v_bat * 1137.8 * measured / total
         //
         // If the battery voltage range is 3.6v ~ 4.2v, the adc val range should be (4096 ~ 4755) * measured / total
-        let mut measured = self.adc_divider_measured as i64;
-        let mut total = self.adc_divider_total as i64;
-        if 500 < val && val < 1000 {
-            // Thing becomes different when using vddh as reference
-            // The adc value for vddh pin is actually vddh/5,
-            // so we use this rough range to detect vddh
-            measured = 1;
-            total = 5;
+        // The code generator already supplies (1, 5) for VDDH. Never guess
+        // another input/divider from an unexpectedly low measurement.
+        let measured = self.adc_divider_measured as i64;
+        let total = self.adc_divider_total as i64;
+        if measured == 0 || total < measured || !(1..=4095).contains(&val) {
+            return None;
         }
-        if measured == 0 || total == 0 {
-            error!("Battery ADC divider values must be greater than zero");
-            return 0;
-        }
+        let mv = val * 3600 * total / (4096 * measured);
+        // A floating/grounded input (or a signed negative ADC cast to u16)
+        // is an unavailable measurement, not an empty or full Li-ion cell.
+        if !(2500..=4250).contains(&mv) { return None; }
         if val > 4755 * measured / total {
             // 4755 ~= 4.2v * 1137.8
-            100_u8
+            Some(100)
         } else if val < 4055 * measured / total {
             // 4096 ~= 3.6v * 1137.8
             // To simplify the calculation, we use 4055 here
-            0_u8
+            Some(0)
         } else {
-            ((val * total / measured - 4055) / 7) as u8
+            Some(((val * total / measured - 4055) / 7).clamp(0, 100) as u8)
         }
     }
 }
@@ -169,13 +167,29 @@ mod tests {
 
     #[test]
     fn invalid_adc_dividers_do_not_panic() {
-        assert_eq!(BatteryProcessor::new(1, 0).get_battery_percent(2000), 0);
-        assert_eq!(BatteryProcessor::new(0, 1).get_battery_percent(2000), 0);
+        assert_eq!(BatteryProcessor::new(1, 0).get_battery_percent(2000), None);
+        assert_eq!(BatteryProcessor::new(0, 1).get_battery_percent(2000), None);
     }
 
     #[test]
     fn divider_rounding_boundary_does_not_underflow() {
-        assert_eq!(BatteryProcessor::new(2000, 2806).get_battery_percent(2890), 0);
+        assert_eq!(BatteryProcessor::new(2000, 2806).get_battery_percent(2890), Some(0));
+    }
+
+    #[test]
+    fn invalid_measurements_are_not_empty_or_full_batteries() {
+        let p = BatteryProcessor::new(2000, 3000);
+        for raw in [0, 1, 800, 4095, 65534, 65535] {
+            assert_eq!(p.get_battery_percent(raw), None, "raw={raw}");
+        }
+        assert_eq!(p.get_battery_percent(2600), Some(0)); // valid low cell, about3.43V
+        assert_eq!(p.get_battery_percent(3186), Some(100)); // about4.20V
+    }
+
+    #[test]
+    fn vddh_uses_its_explicit_divider_only() {
+        assert_eq!(BatteryProcessor::new(1, 5).get_battery_percent(955), Some(100));
+        assert_eq!(BatteryProcessor::new(2000, 3000).get_battery_percent(955), None);
     }
 }
 
@@ -183,6 +197,28 @@ impl BatteryProcessor {
     async fn on_battery_adc_event(&mut self, event: BatteryAdcEvent) {
         let val = event.0;
         trace!("Detected battery ADC value: {:?}", val);
+
+        // Keep the unmodified sample and configured divider visible together.
+        // A reported 0% must not be mistaken for proof of an empty battery.
+        #[cfg(all(feature = "_ble", feature = "battery_diagnostics"))]
+        warn!(
+            "BAT_DIAG adc={} divider={}/{} percent={:?} status={:?}",
+            val,
+            self.adc_divider_measured,
+            self.adc_divider_total,
+            self.get_battery_percent(val),
+            self.battery_status,
+        );
+
+        #[cfg(all(feature = "battery_diagnostics", feature = "nrf52840_ble"))]
+        warn!(
+            "BAT_PINS en_out={} en_cnf={:#x} sense_cnf={:#x} adc_psel={:#x} adc_cfg={:#x}",
+            (embassy_nrf::pac::P1.out().read().0 >> 10) & 1,
+            embassy_nrf::pac::P1.pin_cnf(10).read().0,
+            embassy_nrf::pac::P0.pin_cnf(3).read().0,
+            embassy_nrf::pac::SAADC.ch(0).pselp().read().0,
+            embassy_nrf::pac::SAADC.ch(0).config().read().0,
+        );
 
         #[cfg(feature = "_ble")]
         match self.battery_status {
@@ -194,10 +230,10 @@ impl BatteryProcessor {
             // Not charging: publish if the percentage changed.
             BatteryStatus::Available { charge_state, level } => {
                 let battery_percent = self.get_battery_percent(val);
-                if level != Some(battery_percent) {
+                if level != battery_percent {
                     self.commit(BatteryStatus::Available {
                         charge_state,
-                        level: Some(battery_percent),
+                        level: battery_percent,
                     });
                 }
             }
@@ -206,7 +242,7 @@ impl BatteryProcessor {
                 let battery_percent = self.get_battery_percent(val);
                 self.commit(BatteryStatus::Available {
                     charge_state: ChargeState::Unknown,
-                    level: Some(battery_percent),
+                    level: battery_percent,
                 });
             }
         }

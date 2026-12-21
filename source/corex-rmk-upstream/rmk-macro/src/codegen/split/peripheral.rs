@@ -253,7 +253,7 @@ fn expand_bind_interrupt_for_split_peripheral(
 
             let clock_power_handler = if usb_enabled {
                 quote! {
-                    CLOCK_POWER => ::nrf_sdc::mpsl::ClockInterruptHandler, ::embassy_nrf::usb::vbus_detect::InterruptHandler;
+                    CLOCK_POWER => ::rmk::usb::clocked::PowerInterruptHandler, ::nrf_sdc::mpsl::ClockInterruptHandler, ::embassy_nrf::usb::vbus_detect::InterruptHandler;
                 }
             } else {
                 quote! {

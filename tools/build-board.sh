@@ -5,23 +5,51 @@ COREX_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 COREX_SIDE=${1:-}
 case "$COREX_SIDE" in right|left) ;; *) printf 'Use ./build.sh [right|left|stock-left|all] [s140v6|s140v7|both]\n' >&2; exit 2 ;; esac
 COREX_BOARD=${COREX_BOARD:-prototype}
-case "$COREX_BOARD" in prototype|raytac-r-a14|raytac-l-rev1) ;; *) printf 'Unknown CoreX board\n' >&2; exit 2 ;; esac
+COREX_FEATURE=$COREX_BOARD
+case "$COREX_BOARD" in prototype|raytac-r-a14|encoder-fpc-port1|minew-encoder-fpc-port1|raytac-l-rev1|minew-r-rev1_1) ;; *) printf 'Unknown CoreX board\n' >&2; exit 2 ;; esac
 if [ "$COREX_BOARD" != prototype ]; then
     case "$COREX_BOARD" in
-        raytac-r-a14) COREX_EXPECTED_SIDE=right; COREX_MODEL=Right ;;
+        minew-encoder-fpc-port1) COREX_EXPECTED_SIDE=right; COREX_MODEL=Right-rev1.1-Encoder-FPC ;;
+        encoder-fpc-port1) COREX_EXPECTED_SIDE=right; COREX_MODEL=Right ;;
+        raytac-r-a14) COREX_EXPECTED_SIDE=right; COREX_MODEL=Right-Soldered ;;
+        minew-r-rev1_1) COREX_EXPECTED_SIDE=right; COREX_MODEL=Right-rev1.1 ;;
         raytac-l-rev1) COREX_EXPECTED_SIDE=left; COREX_MODEL=Left ;;
     esac
-    [ "$COREX_SIDE" = "$COREX_EXPECTED_SIDE" ] || { printf 'Raytac board and target side do not match\n' >&2; exit 2; }
+    [ "$COREX_SIDE" = "$COREX_EXPECTED_SIDE" ] || { printf 'board and target side do not match\n' >&2; exit 2; }
     case "${COREX_RAYTAC_APP_BASE:-}" in
         0x26000) COREX_SOFTDEVICE=s140v6; COREX_UF2_TARGET=raytac-$COREX_SIDE-26000 ;;
         0x27000) COREX_SOFTDEVICE=s140v7; COREX_UF2_TARGET=raytac-$COREX_SIDE-27000 ;;
         *) printf 'Use ./build.sh right [s140v6|s140v7|both]\n' >&2; exit 2 ;;
     esac
     KEYBOARD_TOML_PATH="$COREX_ROOT/source/corex-rmk-pair/$COREX_SIDE/keyboard-raytac.toml"
+    if [ "$COREX_BOARD" = encoder-fpc-port1 ]; then
+        # RMK uses the hardware identity for Vial settings migrations.
+        COREX_BOARD=raytac-r-a14
+        KEYBOARD_TOML_PATH="$COREX_ROOT/source/corex-rmk-pair/right/keyboard-raytac-encoder.toml"
+    elif [ "$COREX_BOARD" = minew-encoder-fpc-port1 ]; then
+        COREX_BOARD=minew-r-rev1_1
+        COREX_FEATURE="minew-r-rev1_1,encoder-fpc-port1"
+        KEYBOARD_TOML_PATH="$COREX_ROOT/source/corex-rmk-pair/right/keyboard-minew-encoder.toml"
+    elif [ "$COREX_BOARD" = minew-r-rev1_1 ]; then
+        KEYBOARD_TOML_PATH="$COREX_ROOT/source/corex-rmk-pair/right/keyboard-minew.toml"
+    fi
 else
     [ "$COREX_SIDE" = left ] || { printf 'The prototype configuration is only supported for the stock Cornix left. Use ./build.sh right for CoreX right.\n' >&2; exit 2; }
     unset COREX_RAYTAC_APP_BASE
     KEYBOARD_TOML_PATH="$COREX_ROOT/source/corex-rmk-pair/left/keyboard.toml"
+fi
+if [ "${COREX_MODULES:-0}" = 1 ]; then
+    [ "$COREX_BOARD" != prototype ] || exit 2
+    COREX_FEATURE="$COREX_FEATURE,left-modules"
+    case "$COREX_SIDE/${COREX_MODULE:-}" in
+        left/encoder) COREX_FEATURE="$COREX_FEATURE,encoder-fpc-port1"; KEYBOARD_TOML_PATH="$COREX_ROOT/source/corex-rmk-pair/left/keyboard-raytac-encoder.toml" ;;
+        right/encoder) case "$COREX_FEATURE" in *encoder-fpc-port1*) ;; *) exit 2;; esac ;;
+        right/trackpad) COREX_FEATURE="$COREX_FEATURE,iqs-p8-port1-paw,p8-quiet" ;;
+        left/trackpad) COREX_FEATURE="$COREX_FEATURE,iqs-p8-port1-paw" ;;
+        right/trackpoint) COREX_FEATURE="$COREX_FEATURE,ydx-port1" ;;
+        left/trackball|right/trackball) ;;
+        *) exit 2 ;;
+    esac
 fi
 export KEYBOARD_TOML_PATH
 COREX_RUSTC=$(rustup which --toolchain 1.95.0 rustc)
@@ -40,7 +68,7 @@ fi
 command -v flip-link >/dev/null || { printf 'Missing flip-link. Run: cargo install flip-link --version 0.1.12 --locked\n' >&2; exit 1; }
 command -v python3 >/dev/null
 python3 "$COREX_ROOT/tools/generate_gestures.py" --check
-COREX_FIRMWARE_VERSION=$(cat "$COREX_ROOT/source/corex-rmk-pair/VERSION")
+COREX_FIRMWARE_VERSION=${COREX_FIRMWARE_VERSION:-$(cat "$COREX_ROOT/source/corex-rmk-pair/VERSION")}
 export COREX_FIRMWARE_VERSION
 CARGO_TARGET_DIR=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).expanduser().resolve())' "${CARGO_TARGET_DIR:-$COREX_ROOT/build/target}")
 export CARGO_TARGET_DIR
@@ -61,12 +89,15 @@ for COREX_HALF in right left; do
     if [ "$COREX_SIDE" != both ] && [ "$COREX_SIDE" != "$COREX_HALF" ]; then continue; fi
     cd "$COREX_ROOT/source/corex-rmk-pair/$COREX_HALF"
     if [ "$COREX_BOARD" != prototype ]; then
-        cargo build --release --locked --features "$COREX_BOARD"
+        cargo build --release --locked --features "$COREX_FEATURE"
         COREX_NAME="CoreX-$COREX_MODEL-v$COREX_FIRMWARE_VERSION-$COREX_SOFTDEVICE"
     else
         cargo build --release --locked
         COREX_NAME="Cornix-Stock-Left-v$COREX_FIRMWARE_VERSION"
         COREX_UF2_TARGET="$COREX_HALF"
+    fi
+    if [ "${COREX_MODULES:-0}" = 1 ]; then
+        COREX_NAME="CoreX-$COREX_LABEL-v$COREX_FIRMWARE_VERSION-$COREX_MODULE"
     fi
     COREX_ELF="$CARGO_TARGET_DIR/thumbv7em-none-eabihf/release/corex-pair-$COREX_HALF"
     "$COREX_OBJCOPY" -O binary "$COREX_ELF" "$COREX_ROOT/build/firmware/$COREX_NAME.bin"

@@ -16,6 +16,8 @@ pub(crate) mod dfu;
 /// Common abstraction layer of split driver
 pub(crate) mod driver;
 pub mod peripheral;
+#[cfg(feature = "corex_modules")]
+pub mod modules;
 #[cfg(feature = "rp2040")]
 pub mod rp;
 #[cfg(not(feature = "_ble"))]
@@ -109,6 +111,9 @@ pub(crate) enum SplitMessage {
     /// Peripheral → central: the saved split peer was durably cleared.
     #[cfg(feature = "_ble")]
     ClearPeerAck,
+    // Append only. All stock message discriminants remain unchanged.
+    #[cfg(feature = "corex_modules")]
+    CorexModule([u8; 12]),
 }
 
 // -----------------------------------------------------------------------

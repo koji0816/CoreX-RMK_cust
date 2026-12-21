@@ -1,4 +1,6 @@
-# ファームウェアを書き込む
+# 旧版の書き込み手順（v0.11.8）
+
+CoreX右とCornix純正左をお使いの方は、[Studioの配布ページと書き込み手順](https://corex-studio.pages.dev/firmware)を参照してください。以下の表は旧版用です。rev1.1には使用できません。
 
 更新する場合、またはCornix純正左を初めてCoreX右と組み合わせる場合の手順です。左右ともCoreX v0.11.4以降を書き込み済みのセットを使い始める場合は、[使い方](usage.md)へ進んでください。
 
@@ -6,12 +8,12 @@ CoreX rev1.0のL6／トラボ裏の点検用初期配列と英数・かな兼用
 
 ## ファイルを選ぶ
 
-[firmwareフォルダ](../firmware/)から、基板に合うUF2をダウンロードします。GitHubのファイル画面では **Download raw file** を使います。現行のv0.11.8は実機最終確認前のプレリリースです。[検証状況](validation.md)
+[旧版フォルダ](../firmware/archive/)から、基板に合うUF2をダウンロードします。GitHubのファイル画面では **Download raw file** を使います。v0.11.8は実機最終確認前のプレリリースです。[検証状況](validation.md)
 
 | 基板 | ファイル名 | ブートローダの確認 |
 | --- | --- | --- |
-| CoreX R A14 | `CoreX-Right-v0.11.8-s140v6.uf2` または `s140v7` | 下記のSoftDevice版を確認 |
-| CoreX L Rev1.0 | `CoreX-Left-v0.11.8-s140v6.uf2` または `s140v7` | 下記のSoftDevice版を確認 |
+| CoreX 右 Rev1.0 | `CoreX-Right-v0.11.8-s140v6.uf2` または `s140v7` | 下記のSoftDevice版を確認 |
+| CoreX 左 Rev1.0 | `CoreX-Left-v0.11.8-s140v6.uf2` または `s140v7` | 下記のSoftDevice版を確認 |
 | Cornix 純正左 | `Cornix-Stock-Left-v0.11.8.uf2` | 専用ファイルを使用 |
 
 **左右・CoreX左・Cornix純正左のファイルは入れ替えられません。** Cornix純正右やCoreX-Proto-RMKの試作基板も対象外です。基板の種類が分からない場合は、購入時の製品案内と基板表示を確認してください。

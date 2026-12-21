@@ -40,7 +40,7 @@ def main():
         assert DEST.read_text() == text, 'Run python3 tools/corex_defaults.py'
     else:
         DEST.write_text(text)
-    print('PASS CoreX preset: UID and all 392 cells match the production board')
+    print('PASS CoreX preset: UID and all 560 cells match the production board')
 
 
 if __name__ == '__main__':

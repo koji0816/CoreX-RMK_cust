@@ -1,6 +1,9 @@
 //! Board status lights. Explicit split pairing blinks for its actual window;
-//! other indications are brief. At rest this task waits only for an event and
-//! the stock left's RGB supply is cut off.
+//! other connection indications are brief. USB power blinks green and local
+//! low battery blinks red, as on Cornix. Stable near-full battery voltage gives
+//! a display-only green acknowledgement, then turns the battery LED off.
+//! At rest on battery, this task waits
+//! only for an event and the stock left's RGB supply is cut off.
 
 #[path = "status_led_logic.rs"]
 mod logic;
@@ -8,10 +11,12 @@ mod logic;
 use embassy_nrf::gpio::{Level, Output};
 use embassy_nrf::pwm::{SequenceConfig, SequencePwm, SingleSequenceMode, SingleSequencer};
 use embassy_time::{Duration, Instant, Timer};
-use rmk::embassy_futures::select::{Either, select};
+use rmk::embassy_futures::select::{Either3, select3};
+use rmk::keymap::KeyMap;
+use rmk::types::action::{Action, KeyAction};
 use rmk::event::{
-    BatteryStatusEvent, CentralConnectedEvent, ConnectionStatusChangeEvent, EventSubscriber, PeripheralBatteryEvent,
-    PeripheralConnectedEvent, SleepStateEvent, SplitPairingEvent,
+    BatteryAdcEvent, BatteryStatusEvent, CentralConnectedEvent, ConnectionStatusChangeEvent, EventSubscriber,
+    PeripheralConnectedEvent, SleepStateEvent, SplitPairingEvent, LayerChangeEvent, LedIndicatorEvent,
 };
 use rmk::macros::processor;
 use rmk::processor::{PollingProcessor, Processor};
@@ -54,6 +59,9 @@ impl Lights {
                         Color::Green => [false, true, false],
                         Color::Blue => [false, false, true],
                         Color::Amber => [true, true, false],
+                        Color::Cyan => [false, true, true],
+                        Color::Magenta => [true, false, true],
+                        Color::White => [true, true, true],
                     };
                     for (pin, on) in pins.iter_mut().zip(on) {
                         pin.set_level(if on { Level::Low } else { Level::High });
@@ -90,9 +98,10 @@ impl Lights {
 
 #[processor(subscribe = [
     ConnectionStatusChangeEvent, PeripheralConnectedEvent, CentralConnectedEvent,
-    BatteryStatusEvent, PeripheralBatteryEvent, SleepStateEvent, SplitPairingEvent
+    BatteryAdcEvent, BatteryStatusEvent, SleepStateEvent, SplitPairingEvent, LayerChangeEvent, LedIndicatorEvent
 ])]
-pub struct StatusLeds {
+pub struct StatusLeds<'a> {
+    keymap: Option<&'a KeyMap<'a>>,
     lights: Lights,
     // Keep the left Raytac battery divider enabled while ADC sampling runs.
     _battery_enable: Option<Output<'static>>,
@@ -103,8 +112,7 @@ pub struct StatusLeds {
     active_host: Option<ConnectionType>,
     split_connected: Option<bool>,
     local_battery: LowBattery,
-    peer_battery: LowBattery,
-    sleeping: bool,
+    battery_divider: (u32, u32),
 }
 
 fn now_ms() -> u64 {
@@ -118,25 +126,48 @@ fn battery_measurement(status: BatteryStatus) -> (Option<u8>, bool) {
     }
 }
 
-impl StatusLeds {
+impl<'a> StatusLeds<'a> {
     pub fn new(lights: Lights, central: bool) -> Self {
         Self {
             lights,
+            keymap: None,
             _battery_enable: None,
             central,
-            player: Player::new(),
+            player: Player::new().with_battery_led(!central),
             frame: OFF,
             profile: None,
             active_host: None,
             split_connected: None,
             local_battery: LowBattery::new(),
-            peer_battery: LowBattery::new(),
-            sleeping: false,
+            battery_divider: (2000, 3000),
         }
     }
 
+    pub fn with_keymap(mut self, keymap: &'a KeyMap<'a>) -> Self {
+        self.keymap=Some(keymap);
+        self.player.custom=Some(logic::custom::Custom::new());
+        self
+    }
+
+    fn refresh_custom(&mut self) {
+        if let (Some(keymap),Some(custom))=(self.keymap,&mut self.player.custom) {
+            let ids=logic::custom::CELLS.map(|(layer,row,col)| match keymap.action_at_pos(layer,row,col) {
+                KeyAction::Single(Action::User(id))=>Some(id), _=>None,
+            });
+            custom.refresh(logic::custom::Settings::decode(ids),keymap.active_layer(),
+                rmk::keyboard::current_led_indicator().caps_lock(),now_ms());
+        }
+    }
+    async fn on_layer_change_event(&mut self, _event: LayerChangeEvent) {}
+    async fn on_led_indicator_event(&mut self, _event: LedIndicatorEvent) {}
+
     pub fn with_battery_enable(mut self, enable: Output<'static>) -> Self {
         self._battery_enable = Some(enable);
+        self
+    }
+
+    pub fn with_battery_divider(mut self, measured: u32, total: u32) -> Self {
+        self.battery_divider = (measured, total);
         self
     }
 
@@ -147,10 +178,6 @@ impl StatusLeds {
     fn split_changed(&mut self, connected: bool) {
         if self.split_connected != Some(connected) {
             self.split_connected = Some(connected);
-            if !connected {
-                // Never replay a stale battery warning after the left disappears.
-                self.peer_battery = LowBattery::new();
-            }
             self.notice(if connected {
                 Notice::SplitConnected
             } else {
@@ -190,29 +217,30 @@ impl StatusLeds {
         }
     }
 
-    async fn on_battery_status_event(&mut self, event: BatteryStatusEvent) {
-        let (level, charging) = battery_measurement(event.0);
-        if !self.sleeping && self.local_battery.update(level, charging, now_ms()) {
-            self.notice(Notice::LocalLow);
-        }
+    async fn on_battery_adc_event(&mut self, event: BatteryAdcEvent) {
+        let time = now_ms();
+        // Refresh VBUS here too: an ADC event can precede a queued USB event.
+        self.player
+            .set_usb_power(embassy_nrf::pac::POWER.usbregstatus().read().vbusdetect(), time);
+        let (measured, total) = self.battery_divider;
+        self.player
+            .observe_battery_voltage(logic::battery_mv(event.0, measured, total), time);
     }
 
-    async fn on_peripheral_battery_event(&mut self, event: PeripheralBatteryEvent) {
-        if self.central && event.id == 0 && self.split_connected == Some(true) {
-            let (level, charging) = battery_measurement(event.state.0);
-            if !self.sleeping && self.peer_battery.update(level, charging, now_ms()) {
-                self.notice(Notice::PeerLow);
-            }
-        }
+    async fn on_battery_status_event(&mut self, event: BatteryStatusEvent) {
+        let (level, charging) = battery_measurement(event.0);
+        // Keep the hysteresis up to date during sleep too, so wake does not
+        // depend on another ADC percentage change. USB power suppresses the
+        // red indication without falsifying the battery/charger's state.
+        self.local_battery.update(level, charging);
+        self.player.set_low_battery(self.local_battery.is_low(), now_ms());
     }
 
     async fn on_sleep_state_event(&mut self, event: SleepStateEvent) {
-        self.sleeping = event.0;
         self.player.set_sleeping(event.0);
     }
 
     fn pairing_changed(&mut self, state: PairingState) {
-        self.sleeping = false;
         self.player.pairing(
             match state {
                 PairingState::Open => PairingNotice::Open,
@@ -228,7 +256,7 @@ impl StatusLeds {
     }
 }
 
-impl PollingProcessor for StatusLeds {
+impl PollingProcessor for StatusLeds<'_> {
     // Only needed by the trait. polling_loop below never starts a ticker.
     fn interval(&self) -> Duration {
         Duration::from_secs(86_400)
@@ -250,6 +278,16 @@ impl PollingProcessor for StatusLeds {
             self.notice(Notice::SplitDisconnected);
         }
         loop {
+            // Read only: the USB driver owns POWER interrupts and wakes this
+            // task through ConnectionStatusChangeEvent on attach/removal, on
+            // both halves (including the left's logging-only USB interface).
+            // Reading live VBUS also handles plugged-in boot and queued events,
+            // without adding a timer in battery idle/sleep. It works without
+            // enumeration and stays true during host suspend. Do not publish a
+            // ChargingStateEvent: STAT is not wired to this MCU, and pretending
+            // to charge would also freeze RMK's ADC-based battery updates.
+            self.player
+                .set_usb_power(embassy_nrf::pac::POWER.usbregstatus().read().vbusdetect(), now_ms());
             // Only while already blinking, sample the authoritative result too:
             // a lagged event must not leave the blue lights running forever.
             // No state polling or timer runs when the indication is inactive.
@@ -260,17 +298,21 @@ impl PollingProcessor for StatusLeds {
                     }
                 }
             }
+            self.refresh_custom();
             let (frame, deadline) = self.player.sample(now_ms());
             if frame != self.frame {
                 self.lights.set(frame).await;
                 self.frame = frame;
             }
-            match deadline {
-                Some(deadline) => match select(events.next_event(), Timer::at(Instant::from_millis(deadline))).await {
-                    Either::First(event) => self.process(event).await,
-                    Either::Second(_) => {}
-                },
-                None => self.process(events.next_event().await).await,
+            match select3(events.next_event(), async {
+                if let Some(deadline)=deadline { Timer::at(Instant::from_millis(deadline)).await; }
+                else { core::future::pending::<()>().await; }
+            }, async {
+                if self.keymap.is_some() { rmk::keymap::wait_for_led_settings_change().await; }
+                else { core::future::pending::<()>().await; }
+            }).await {
+                Either3::First(event)=>self.process(event).await,
+                Either3::Second(()) | Either3::Third(())=>{},
             }
         }
     }

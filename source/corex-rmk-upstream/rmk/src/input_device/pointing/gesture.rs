@@ -138,6 +138,8 @@ pub(crate) struct Shortcut {
     pub target: OutputTarget,
     pub generation: u32,
     pub queued: Instant,
+    #[cfg(feature = "corex_p8")]
+    pub trackpad: bool,
 }
 pub(crate) static SHORTCUTS: Channel<RawMutex, Shortcut, 2> = Channel::new();
 
@@ -245,6 +247,8 @@ pub fn consume_motion(keymap: &KeyMap<'_>, x: i16, y: i16) -> bool {
                     target: session.target,
                     generation,
                     queued: Instant::now(),
+                    #[cfg(feature = "corex_p8")]
+                    trackpad: false,
                 });
             }
         }
@@ -254,7 +258,11 @@ pub fn consume_motion(keymap: &KeyMap<'_>, x: i16, y: i16) -> bool {
 pub(crate) fn is_current(request: Shortcut) -> bool {
     request.target.is_current()
         && request.queued.elapsed().as_millis() <= 250
-        && RUNTIME.lock(|runtime| runtime.borrow().generation == request.generation)
+        && {
+            #[cfg(feature = "corex_p8")]
+            if request.trackpad { return super::trackpad::generation() == request.generation; }
+            RUNTIME.lock(|runtime| runtime.borrow().generation == request.generation)
+        }
 }
 
 #[cfg(test)]
@@ -317,4 +325,17 @@ mod tests {
             assert!(shortcut(action).is_none());
         }
     }
+}
+
+/// P8 emits bounded taps, never held virtual keys. Keyboard shortcuts and
+/// unmodified media aliases and left/right clicks are accepted; no mouse holds.
+#[cfg(feature = "corex_p8")]
+pub fn queue_trackpad(action: KeyAction, allow_clicks:bool) -> bool {
+    let pair = shortcut(action).or_else(|| match action {
+        KeyAction::Single(Action::Key(KeyCode::Hid(key))) if key.process_as_consumer().is_some() || allow_clicks && matches!(key,HidKeyCode::MouseBtn1|HidKeyCode::MouseBtn2) => Some((key, ModifierCombination::new())),
+        _ => None,
+    });
+    let Some((key, modifiers)) = pair else { return false; };
+    let Some(target) = OutputTarget::capture() else { return false; };
+    SHORTCUTS.try_send(Shortcut { key, modifiers, target, generation: super::trackpad::generation(), queued: Instant::now(), trackpad: true }).is_ok()
 }

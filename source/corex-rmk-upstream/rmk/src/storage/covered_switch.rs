@@ -9,7 +9,7 @@ const SLOT: u8 = 250;
 const MARKER: &[u8] = b"covered-space-v1";
 
 pub(super) fn eligible(board: &str, rows: usize, cols: usize, layers: usize) -> bool {
-    board == "raytac-r-a14" && (rows, cols, layers) == (8, 7, 7)
+    board == "raytac-r-a14" && (rows, cols) == (8, 7) && layers >= 7
 }
 
 pub(super) async fn migrate<
@@ -22,7 +22,7 @@ pub(super) async fn migrate<
     storage: &mut Storage<F, R, C, L, E>,
     data: &mut KeymapData<R, C, L, E>,
 ) -> Result<(), ()> {
-    if (R, C, L) != (8, 7, 7) {
+    if (R, C) != (8, 7) || L < 7 {
         return Ok(());
     }
     match storage.fetch(StorageKey::UserData(SLOT)).await? {
@@ -89,10 +89,36 @@ mod tests {
     #[test]
     fn only_rev1_right_can_run_the_migration() {
         assert!(eligible("raytac-r-a14", 8, 7, 7));
+        assert!(eligible("raytac-r-a14", 8, 7, 10));
+        assert!(!eligible("raytac-r-a14", 8, 7, 6));
         for board in ["", "prototype", "raytac-l-rev1", "minew"] {
             assert!(!eligible(board, 8, 7, 7));
         }
         assert!(!eligible("raytac-r-a14", 4, 7, 7));
+    }
+
+    #[test]
+    fn expanded_layout_keeps_the_one_time_fix_and_preserves_new_layers() {
+        test_block_on(async {
+            let mut store = Storage::<_, 8, 7, 10, 0>::new(
+                async_flash_wrapper(Part::new()),
+                &StorageConfig {
+                    start_addr: 0,
+                    num_sectors: 8,
+                    clear_storage: false,
+                    clear_layout: false,
+                },
+            ).await;
+            let mut data = KeymapData::new([[[KeyAction::No; 7]; 8]; 10]);
+            data.keymap[9][3][3] = crate::k!(F12);
+            migrate(&mut store, &mut data).await.unwrap();
+            assert_eq!(data.keymap[0][3][3], crate::k!(Space));
+            assert_eq!(data.keymap[2][3][3], KeyAction::Transparent);
+            assert_eq!(data.keymap[9][3][3], crate::k!(F12));
+            data.keymap[0][3][3] = crate::k!(A);
+            migrate(&mut store, &mut data).await.unwrap();
+            assert_eq!(data.keymap[0][3][3], crate::k!(A));
+        });
     }
 
     #[test]

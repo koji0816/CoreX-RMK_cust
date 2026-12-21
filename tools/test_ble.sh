@@ -10,13 +10,18 @@ if [ -z "$COREX_HOST" ]; then
     exit 1
 fi
 
+COREX_TEST_FEATURES=std,log,_ble,split,vial,host_lock
+if [ "${COREX_TEST_P8:-0}" = 1 ]; then COREX_TEST_FEATURES="$COREX_TEST_FEATURES,corex_p8"; fi
+
+if [ "${COREX_MODULES:-0}" = 1 ]; then COREX_TEST_FEATURES="$COREX_TEST_FEATURES,corex_p8,corex_modules"; fi
+
 # Build once, then isolate every test in a fresh process. RMK's mock clock,
 # channels and sleep state are process-global, even with --test-threads=1.
 mkdir -p "$COREX_ROOT/build/tests/ble"
 COREX_METADATA="$COREX_ROOT/build/tests/ble/test-artifacts.jsonl"
 rustup run 1.95.0 cargo test --locked \
     --manifest-path "$COREX_ROOT/source/corex-rmk-upstream/rmk/Cargo.toml" \
-    --no-default-features --features std,log,_ble,split,vial,host_lock \
+    --no-default-features --features "$COREX_TEST_FEATURES" \
     --target "$COREX_HOST" --target-dir "$COREX_ROOT/build/tests/ble" \
     --lib --no-run --message-format=json > "$COREX_METADATA"
 python3 - "$COREX_METADATA" <<'PYTEST'

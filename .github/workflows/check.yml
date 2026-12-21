@@ -25,9 +25,11 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install 1.95.0 --profile minimal
       - name: Run checks
-        run: ./tools/test.sh
+        run: |
+          ./tools/test.sh
+          COREX_MODULES=1 ./tools/test_ble.sh
   firmware-builds:
-    name: Build all five firmware variants
+    name: Build legacy and paired firmware
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -43,15 +45,12 @@ jobs:
           cargo +1.95.0 install flip-link --version 0.1.12 --locked
       - name: Build application images
         run: ./build.sh all
-      - name: Verify builds, configuration identity and storage schema
+      - name: Verify legacy builds in an isolated directory
         run: |
-          python3 tools/verify_release.py --rebuilt
-          cp firmware/manifest.json build/distributed-manifest.json
           python3 tools/package_release.py
-          python3 - <<'PY'
-          import json
-          old = json.load(open('build/distributed-manifest.json'))
-          new = json.load(open('firmware/manifest.json'))
-          for key in ['configuration_profile', 'storage_schema_hash', 'device_names', 'release']:
-              assert old[key] == new[key], f'Rebuilt {key} differs from distribution'
-          PY
+          python3 tools/verify_release.py --development --rebuilt --require-identical
+      - name: Check paired builds against the distribution
+        run: |
+          tools/build-modules.sh Right-rev1.1 trackpad
+          tools/build-modules.sh Left-rev1.0 encoder
+          python3 tools/verify_release.py --module-build build/firmware/CoreX-Right-rev1.1-*-trackpad.uf2 --module-build build/firmware/CoreX-Left-rev1.0-*-encoder.uf2

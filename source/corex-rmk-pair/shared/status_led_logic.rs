@@ -1,5 +1,13 @@
-//! Event-driven status indications. Pairing follows its radio lifecycle; every
-//! other animation ends with no idle deadline.
+//! Event-driven status indications. Pairing follows its radio lifecycle.
+//! USB power and low-battery indications repeat only while they are relevant;
+//! normal battery operation and battery-powered sleep have no idle deadline.
+
+#[path = "charge_estimate.rs"]
+mod charge_estimate;
+use charge_estimate::ChargeEstimate;
+#[path = "led_custom.rs"]
+pub mod custom;
+pub use charge_estimate::battery_mv;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Color {
@@ -8,6 +16,9 @@ pub enum Color {
     Green,
     Blue,
     Amber,
+    Cyan,
+    Magenta,
+    White,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,8 +33,6 @@ pub enum Notice {
     HostConnected,
     HostDisconnected,
     Profile(u8),
-    LocalLow,
-    PeerLow,
 }
 
 impl Notice {
@@ -36,8 +45,6 @@ impl Notice {
             Self::HostDisconnected => (Frame(Off, Amber), 2, 160, 1),
             // Display profile 0 as one pulse, never as no indication.
             Self::Profile(id) => (Frame(Off, Blue), id.min(4) + 1, 180, 2),
-            Self::LocalLow => (Frame(Red, Off), 1, 350, 3),
-            Self::PeerLow => (Frame(Red, Off), 2, 350, 3),
         }
     }
 }
@@ -57,42 +64,146 @@ struct PairingAnimation {
     start_ms: u64,
 }
 
+/// Cornix-style local battery indication, below all existing notifications.
+/// VBUS only proves external power: it must never imply a full/charging state.
+/// The CoreX charger STAT output is not connected to the MCU.
+/// Near-full voltage may acknowledge estimated completion for the LED only.
+#[derive(Debug)]
+struct PowerIndicator {
+    usb_power: bool,
+    low_battery: bool,
+    second_led: bool,
+    start_ms: u64,
+    estimate: ChargeEstimate,
+    full_ack_until: Option<u64>,
+}
+
+impl PowerIndicator {
+    const fn new() -> Self {
+        Self {
+            usb_power: false,
+            low_battery: false,
+            second_led: false,
+            start_ms: 0,
+            estimate: ChargeEstimate::new(),
+            full_ack_until: None,
+        }
+    }
+
+    fn color(&self) -> Color {
+        if self.usb_power {
+            Color::Green
+        } else if self.low_battery {
+            Color::Red
+        } else {
+            Color::Off
+        }
+    }
+
+    fn local_frame(&self, color: Color) -> Frame {
+        if self.second_led {
+            Frame(Color::Off, color)
+        } else {
+            Frame(color, Color::Off)
+        }
+    }
+
+    fn sample(&mut self, now_ms: u64, sleeping: bool) -> (Frame, Option<u64>) {
+        if self.usb_power && self.estimate.is_full() {
+            // Start only when higher-priority pairing/connection notices yield
+            // the LEDs. An estimate earned during pairing must not hide it.
+            let until = *self.full_ack_until.get_or_insert(now_ms + 2_000);
+            return if now_ms < until {
+                (self.local_frame(Color::Green), Some(until))
+            } else {
+                (OFF, None)
+            };
+        }
+        let color = self.color();
+        if color == Color::Off || (sleeping && !self.usb_power) {
+            return (OFF, None);
+        }
+        // The stock manual specifies slow green blinking, but not exact times.
+        // Green: 1 s on / 1 s off; red: 0.5 s on / 1.5 s off.
+        let on_ms = if self.usb_power { 1_000 } else { 500 };
+        let elapsed = now_ms.saturating_sub(self.start_ms);
+        let phase = elapsed % 2_000;
+        let lit = phase < on_ms;
+        let deadline = now_ms + if lit { on_ms - phase } else { 2_000 - phase };
+        let frame = if !lit { OFF } else { self.local_frame(color) };
+        (frame, Some(deadline))
+    }
+}
+
 #[derive(Debug)]
 pub struct Player {
     notice: Option<Notice>,
-    battery_pending: [Option<Notice>; 2],
     start_ms: u64,
     sleeping: bool,
     pairing: Option<PairingAnimation>,
+    power: PowerIndicator,
+    pub custom: Option<custom::Custom>,
 }
 
 impl Player {
     pub const fn new() -> Self {
         Self {
             notice: None,
-            battery_pending: [None; 2],
             start_ms: 0,
             sleeping: false,
             pairing: None,
+            power: PowerIndicator::new(),
+            custom: None,
+        }
+    }
+
+    /// Cornix right: first LED; Cornix left: second LED.
+    pub fn with_battery_led(mut self, second: bool) -> Self {
+        self.power.second_led = second;
+        self
+    }
+
+    pub fn set_usb_power(&mut self, powered: bool, now_ms: u64) {
+        if self.power.usb_power != powered {
+            self.power.estimate = ChargeEstimate::new();
+            self.power.full_ack_until = None;
+        }
+        let previous = self.power.color();
+        self.power.usb_power = powered;
+        if self.power.color() != previous {
+            self.power.start_ms = now_ms;
+        }
+    }
+
+    pub fn observe_battery_voltage(&mut self, mv: Option<u16>, now_ms: u64) {
+        if !self.power.usb_power {
+            return;
+        }
+        let was_full = self.power.estimate.is_full();
+        self.power.estimate.observe(mv, now_ms);
+        if self.power.estimate.is_full() != was_full {
+            self.power.full_ack_until = None;
+            self.power.start_ms = now_ms;
+        }
+    }
+
+    pub fn set_low_battery(&mut self, low: bool, now_ms: u64) {
+        let previous = self.power.color();
+        self.power.low_battery = low;
+        if self.power.color() != previous {
+            self.power.start_ms = now_ms;
         }
     }
 
     pub fn request(&mut self, notice: Notice, now_ms: u64) {
         self.expire(now_ms);
-        // Do not append a red battery warning or a host notice to the pairing
-        // result: its green/amber acknowledgement must end with both lights off.
+        // Do not append a host notice to the pairing result: keep its
+        // green/amber acknowledgement unchanged. Only a live
+        // power/battery indication may resume when that acknowledgement ends.
         if self.sleeping || self.pairing.is_some() {
             return;
         }
         if let Some(current) = self.notice {
-            if matches!(notice, Notice::LocalLow | Notice::PeerLow) && current.pattern().3 >= 3 {
-                if current != notice && !self.battery_pending.contains(&Some(notice)) {
-                    if let Some(slot) = self.battery_pending.iter_mut().find(|slot| slot.is_none()) {
-                        *slot = Some(notice);
-                    }
-                }
-                return;
-            }
             if current.pattern().3 > notice.pattern().3 {
                 return;
             }
@@ -103,10 +214,10 @@ impl Player {
 
     pub fn set_sleeping(&mut self, sleeping: bool) {
         self.sleeping = sleeping;
+        if sleeping { if let Some(custom)=&mut self.custom { custom.sleep(); } }
         // Sleep/wake broadcasts can race with explicit pairing. Its own radio
         // lifecycle remains authoritative, so neither broadcast clears it.
         self.notice = None;
-        self.battery_pending = [None; 2];
     }
 
     pub fn pairing(&mut self, notice: PairingNotice, now_ms: u64) {
@@ -117,7 +228,6 @@ impl Player {
         }
         self.sleeping = false;
         self.notice = None;
-        self.battery_pending = [None; 2];
         self.pairing = Some(PairingAnimation {
             notice,
             start_ms: now_ms,
@@ -144,17 +254,10 @@ impl Player {
         }
         if let Some(notice) = self.notice {
             let (_, pulses, width, _) = notice.pattern();
-            // Leave a visible dark gap between queued battery indications.
-            let phases = u64::from(pulses) * 2 - u64::from(self.battery_pending[0].is_none());
+            let phases = u64::from(pulses) * 2 - 1;
             if now_ms.saturating_sub(self.start_ms) >= phases * width {
                 self.notice = None;
             }
-        }
-        if self.notice.is_none() {
-            self.notice = self.battery_pending[0];
-            self.battery_pending[0] = self.battery_pending[1];
-            self.battery_pending[1] = None;
-            self.start_ms = now_ms;
         }
     }
 
@@ -174,7 +277,18 @@ impl Player {
             return (frame, Some(pairing.start_ms + (phase + 1) * 500));
         }
         let Some(notice) = self.notice else {
-            return (OFF, None);
+            let (mut frame, mut deadline)=self.power.sample(now_ms, self.sleeping);
+            if !self.sleeping {
+                if let Some(custom)=&self.custom {
+                    let (extra, due)=custom.sample(now_ms);
+                    // Layer owns LED 2. Low-battery warnings retain LED 1;
+                    // Caps Lock, when selected, takes precedence over USB power.
+                    frame.1=extra.1;
+                    if extra.0!=Color::Off && (self.power.usb_power || !self.power.low_battery) { frame.0=extra.0; }
+                    deadline=match (deadline,due) { (Some(a),Some(b))=>Some(a.min(b)), (a,b)=>a.or(b) };
+                }
+            }
+            return (frame,deadline);
         };
         let (frame, _, width, _) = notice.pattern();
         let phase = now_ms.saturating_sub(self.start_ms) / width;
@@ -183,25 +297,21 @@ impl Player {
     }
 }
 
-/// Valid measurements only, with hysteresis and one-minute warning suppression.
+/// Valid local measurements only, with hysteresis to avoid flickering near 20%.
 #[derive(Debug)]
 pub struct LowBattery {
     low: bool,
-    last_warning_ms: Option<u64>,
 }
 
 impl LowBattery {
     pub const fn new() -> Self {
-        Self {
-            low: false,
-            last_warning_ms: None,
-        }
+        Self { low: false }
     }
 
-    pub fn update(&mut self, level: Option<u8>, charging: bool, now_ms: u64) -> bool {
+    pub fn update(&mut self, level: Option<u8>, charging: bool) {
         if charging || level.is_none_or(|v| v > 100) {
             self.low = false;
-            return false;
+            return;
         }
         let level = level.unwrap();
         if level <= 20 {
@@ -209,16 +319,10 @@ impl LowBattery {
         } else if level >= 25 {
             self.low = false;
         }
-        if self.low
-            && self
-                .last_warning_ms
-                .is_none_or(|last| now_ms.saturating_sub(last) >= 60_000)
-        {
-            self.last_warning_ms = Some(now_ms);
-            true
-        } else {
-            false
-        }
+    }
+
+    pub fn is_low(&self) -> bool {
+        self.low
     }
 }
 
@@ -234,6 +338,9 @@ pub fn ws2812_words(frame: Frame) -> [u16; 49] {
             Color::Green => [8, 0, 0],
             Color::Blue => [0, 0, 8],
             Color::Amber => [4, 8, 0],
+            Color::Cyan => [8, 0, 8],
+            Color::Magenta => [0, 8, 8],
+            Color::White => [8, 8, 8],
         };
         for (byte, value) in grb.into_iter().enumerate() {
             for bit in 0..8 {
@@ -247,6 +354,249 @@ pub fn ws2812_words(frame: Frame) -> [u16; 49] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_layer_resumes_after_notices_and_never_overrides_pairing_or_sleep() {
+        let mut p=Player::new();
+        let mut c=custom::Custom::new();let mut settings=custom::Settings(custom::DEFAULTS);
+        settings.0[7]=2;settings.0[8]=1;
+        c.refresh(settings,3,true,0);p.custom=Some(c);
+        assert_eq!(p.sample(0),(Frame(Color::White,Color::Amber),None));
+        p.request(Notice::HostConnected,0);
+        assert_eq!(p.sample(1).0,Frame(Color::Off,Color::Green));
+        assert_eq!(p.sample(500).0,Frame(Color::White,Color::Amber));
+        p.pairing(PairingNotice::Open,600);
+        assert_eq!(p.sample(1100).0,OFF);
+        p.pairing(PairingNotice::Success,1200);
+        assert_eq!(p.sample(1200).0,Frame(Color::Green,Color::Green));
+        assert_eq!(p.sample(3200).0,Frame(Color::White,Color::Amber));
+        p.set_sleeping(true);assert_eq!(p.sample(3300),(OFF,None));
+        p.set_sleeping(false);assert_eq!(p.sample(3400).0,Frame(Color::White,Color::Amber));
+        p.set_low_battery(true,3500);assert_eq!(p.sample(3500).0,Frame(Color::Red,Color::Amber));
+    }
+
+    fn near_full_samples(player: &mut Player, from: u64, through: u64) {
+        for time in (from..=through).step_by(30_000) {
+            player.observe_battery_voltage(Some(4_180), time);
+        }
+    }
+
+    #[test]
+    fn near_full_acknowledges_for_two_seconds_on_the_local_led_then_stays_off() {
+        for second in [false, true] {
+            let mut player = Player::new().with_battery_led(second);
+            player.set_usb_power(true, 0);
+            near_full_samples(&mut player, 0, charge_estimate::QUALIFY_MS);
+            let time = charge_estimate::QUALIFY_MS;
+            let green = if second {
+                Frame(Color::Off, Color::Green)
+            } else {
+                Frame(Color::Green, Color::Off)
+            };
+            assert_eq!(player.sample(time), (green, Some(time + 2_000)));
+            assert_eq!(player.sample(time + 1_999).0, green);
+            assert_eq!(player.sample(time + 2_000), (OFF, None));
+            near_full_samples(&mut player, time + 30_000, time * 2);
+            // Repeated USB/percentage/wake events must not replay it.
+            player.set_usb_power(true, time * 2);
+            player.set_low_battery(false, time * 2);
+            player.set_sleeping(false);
+            assert_eq!(player.sample(time * 2), (OFF, None));
+        }
+    }
+
+    #[test]
+    fn timers_or_high_voltage_on_battery_alone_cannot_complete_the_estimate() {
+        let mut player = Player::new();
+        near_full_samples(&mut player, 0, charge_estimate::QUALIFY_MS);
+        assert!(!player.power.estimate.is_full());
+        assert_eq!(player.sample(charge_estimate::QUALIFY_MS), (OFF, None));
+        player.set_usb_power(true, charge_estimate::QUALIFY_MS);
+        player.observe_battery_voltage(Some(4_200), charge_estimate::QUALIFY_MS);
+        for time in (charge_estimate::QUALIFY_MS..=charge_estimate::QUALIFY_MS * 3).step_by(1_000) {
+            assert!(player.sample(time).1.is_some());
+        }
+        assert!(!player.power.estimate.is_full());
+        player.observe_battery_voltage(Some(4_200), charge_estimate::QUALIFY_MS * 3);
+        assert!(!player.power.estimate.is_full());
+    }
+
+    #[test]
+    fn unplug_clears_a_pending_estimate_and_replug_requires_fresh_qualification() {
+        let mut player = Player::new();
+        player.set_usb_power(true, 0);
+        near_full_samples(&mut player, 0, charge_estimate::QUALIFY_MS);
+        player.set_usb_power(false, charge_estimate::QUALIFY_MS + 1);
+        assert_eq!(player.sample(charge_estimate::QUALIFY_MS + 1), (OFF, None));
+        let start = charge_estimate::QUALIFY_MS + 2;
+        player.set_usb_power(true, start);
+        near_full_samples(&mut player, start, start + charge_estimate::QUALIFY_MS - 30_000);
+        assert!(!player.power.estimate.is_full());
+        player.observe_battery_voltage(Some(4_180), start + charge_estimate::QUALIFY_MS);
+        assert!(player.power.estimate.is_full());
+    }
+
+    #[test]
+    fn estimate_waits_for_pairing_result_before_local_acknowledgement() {
+        let mut player = Player::new();
+        player.set_usb_power(true, 0);
+        player.pairing(PairingNotice::Open, 0);
+        near_full_samples(&mut player, 0, charge_estimate::QUALIFY_MS);
+        let time = charge_estimate::QUALIFY_MS;
+        assert_eq!(player.sample(time).0, Frame(Color::Blue, Color::Blue));
+        player.pairing(PairingNotice::Success, time);
+        assert_eq!(player.sample(time + 1_999).0, Frame(Color::Green, Color::Green));
+        assert_eq!(
+            player.sample(time + 2_000),
+            (Frame(Color::Green, Color::Off), Some(time + 4_000))
+        );
+        assert_eq!(player.sample(time + 4_000), (OFF, None));
+    }
+
+    #[test]
+    fn invalid_voltage_resumes_blinking_and_usb_sleep_allows_full_acknowledgement() {
+        let mut player = Player::new();
+        player.set_usb_power(true, 0);
+        player.set_sleeping(true);
+        near_full_samples(&mut player, 0, charge_estimate::QUALIFY_MS);
+        let time = charge_estimate::QUALIFY_MS;
+        assert_eq!(player.sample(time).0, Frame(Color::Green, Color::Off));
+        assert_eq!(player.sample(time + 2_000), (OFF, None));
+        player.observe_battery_voltage(None, time + 30_000);
+        assert_eq!(
+            player.sample(time + 30_000),
+            (Frame(Color::Green, Color::Off), Some(time + 31_000))
+        );
+        assert_eq!(player.sample(time + 31_000), (OFF, Some(time + 32_000)));
+    }
+
+    #[test]
+    fn usb_power_needs_no_host_enumeration_and_repeated_events_keep_blink_phase() {
+        let mut player = Player::new();
+        player.set_usb_power(true, 100);
+        assert_eq!(player.sample(100), (Frame(Color::Green, Color::Off), Some(1100)));
+        // USB reset/configure/suspend and BLE events must not restart the blink.
+        player.set_usb_power(true, 900);
+        assert_eq!(player.sample(1100), (OFF, Some(2100)));
+        player.set_usb_power(true, 1600);
+        assert_eq!(player.sample(2100).0, Frame(Color::Green, Color::Off));
+        player.set_usb_power(false, 2200);
+        assert_eq!(player.sample(2200), (OFF, None));
+        assert_eq!(player.sample(60_000), (OFF, None));
+    }
+
+    #[test]
+    fn reported_full_percentage_alone_cannot_complete_and_usb_overrides_low_battery() {
+        let mut player = Player::new();
+        let mut battery = LowBattery::new();
+        player.set_usb_power(true, 0);
+        for (time, level) in [(100, 10), (200, 20), (300, 50), (400, 100)] {
+            battery.update(Some(level), false);
+            player.set_low_battery(battery.is_low(), time);
+            assert_eq!(player.sample(time).0, Frame(Color::Green, Color::Off));
+        }
+        assert_eq!(player.sample(1000), (OFF, Some(2000)));
+        assert_eq!(player.sample(2000).0, Frame(Color::Green, Color::Off));
+        player.set_usb_power(false, 2500);
+        assert_eq!(player.sample(2500), (OFF, None));
+    }
+
+    #[test]
+    fn local_low_battery_repeats_without_adc_changes_and_stops_on_recovery() {
+        let mut player = Player::new();
+        let mut battery = LowBattery::new();
+        battery.update(Some(20), false);
+        player.set_low_battery(battery.is_low(), 0);
+        assert_eq!(player.sample(0), (Frame(Color::Red, Color::Off), Some(500)));
+        assert_eq!(player.sample(500), (OFF, Some(2000)));
+        assert_eq!(player.sample(60_000).0, Frame(Color::Red, Color::Off));
+        battery.update(Some(24), false);
+        player.set_low_battery(battery.is_low(), 60_100);
+        assert_eq!(player.sample(60_100).0, Frame(Color::Red, Color::Off));
+        battery.update(Some(25), false);
+        player.set_low_battery(battery.is_low(), 60_200);
+        assert_eq!(player.sample(60_200), (OFF, None));
+        battery.update(Some(22), false);
+        player.set_low_battery(battery.is_low(), 60_300);
+        assert_eq!(player.sample(60_300), (OFF, None));
+    }
+
+    #[test]
+    fn low_battery_sleep_has_no_ticker_but_usb_power_remains_visible() {
+        let mut player = Player::new();
+        player.set_low_battery(true, 0);
+        player.set_sleeping(true);
+        assert_eq!(player.sample(0), (OFF, None));
+        // Plugging into a wall charger need not wake the keyboard to show power.
+        player.set_usb_power(true, 100);
+        assert_eq!(player.sample(100).0, Frame(Color::Green, Color::Off));
+        player.set_usb_power(false, 200);
+        assert_eq!(player.sample(200), (OFF, None));
+        player.set_sleeping(false);
+        assert_eq!(player.sample(200).0, Frame(Color::Red, Color::Off));
+    }
+
+    #[test]
+    fn charging_led_position_matches_each_half() {
+        for second in [false, true] {
+            let mut player = Player::new().with_battery_led(second);
+            player.set_usb_power(true, 0);
+            let green = if second {
+                Frame(Color::Off, Color::Green)
+            } else {
+                Frame(Color::Green, Color::Off)
+            };
+            let red = if second {
+                Frame(Color::Off, Color::Red)
+            } else {
+                Frame(Color::Red, Color::Off)
+            };
+            assert_eq!(player.sample(0).0, green);
+            player.set_low_battery(true, 100);
+            player.set_usb_power(false, 100);
+            assert_eq!(player.sample(100).0, red);
+        }
+    }
+
+    #[test]
+    fn power_changes_never_override_pairing_or_extend_its_result() {
+        let mut player = Player::new();
+        player.pairing(PairingNotice::Open, 0);
+        player.set_usb_power(true, 100);
+        player.set_low_battery(true, 200);
+        assert_eq!(player.sample(200).0, Frame(Color::Blue, Color::Blue));
+        assert_eq!(player.sample(500).0, OFF);
+        player.pairing(PairingNotice::Success, 1000);
+        player.set_usb_power(false, 1100);
+        assert_eq!(player.sample(2999).0, Frame(Color::Green, Color::Green));
+        assert_eq!(player.sample(3000).0, OFF); // Underlying red's dark phase.
+        assert_eq!(player.sample(3100).0, Frame(Color::Red, Color::Off));
+        player.set_usb_power(true, 4000);
+        player.pairing(PairingNotice::Failure, 4000);
+        assert_eq!(player.sample(6000).0, Frame(Color::Amber, Color::Amber));
+        assert_eq!(player.sample(6500).0, Frame(Color::Green, Color::Off));
+    }
+
+    #[test]
+    fn connection_notice_temporarily_owns_lights_then_resumes_power() {
+        let mut player = Player::new();
+        player.set_usb_power(true, 0);
+        player.request(Notice::HostConnected, 100);
+        assert_eq!(player.sample(100).0, Frame(Color::Off, Color::Green));
+        assert_eq!(player.sample(599).0, Frame(Color::Off, Color::Green));
+        assert_eq!(player.sample(600).0, Frame(Color::Green, Color::Off));
+    }
+
+    #[test]
+    fn delayed_power_timer_returns_a_future_deadline_without_catch_up_loop() {
+        let mut player = Player::new();
+        player.set_usb_power(true, 0);
+        assert_eq!(
+            player.sample(3_600_123),
+            (Frame(Color::Green, Color::Off), Some(3_601_000))
+        );
+        assert_eq!(player.sample(3_601_456), (OFF, Some(3_602_000)));
+    }
 
     #[test]
     fn profile_pulses_are_bounded_and_leave_no_idle_deadline() {
@@ -264,7 +614,7 @@ mod tests {
     #[test]
     fn sleep_cancels_running_and_new_indications() {
         let mut player = Player::new();
-        player.request(Notice::LocalLow, 0);
+        player.request(Notice::HostConnected, 0);
         player.set_sleeping(true);
         player.request(Notice::HostConnected, 1);
         assert_eq!(player.sample(2), (OFF, None));
@@ -273,26 +623,24 @@ mod tests {
     }
 
     #[test]
-    fn battery_priority_is_not_replaced_by_connection_churn() {
+    fn profile_priority_is_not_replaced_by_connection_churn() {
         let mut player = Player::new();
-        player.request(Notice::PeerLow, 0);
+        player.request(Notice::Profile(2), 0);
         player.request(Notice::HostConnected, 10);
-        assert_eq!(player.sample(700).0, Frame(Color::Red, Color::Off));
-        assert_eq!(player.sample(1050), (OFF, None));
+        assert_eq!(player.sample(720).0, Frame(Color::Off, Color::Blue));
+        assert_eq!(player.sample(900), (OFF, None));
     }
 
     #[test]
-    fn both_low_batteries_are_queued_without_an_idle_timer() {
-        let mut player = Player::new();
-        player.request(Notice::LocalLow, 0);
-        player.request(Notice::PeerLow, 20);
-        player.request(Notice::PeerLow, 30); // No duplicate queued warning.
-        assert_eq!(player.sample(31).0, Frame(Color::Red, Color::Off));
-        assert_eq!(player.sample(350).0, OFF);
-        assert_eq!(player.sample(700).0, Frame(Color::Red, Color::Off));
-        assert_eq!(player.sample(1050).0, OFF);
-        assert_eq!(player.sample(1400).0, Frame(Color::Red, Color::Off));
-        assert_eq!(player.sample(1750), (OFF, None));
+    fn each_half_indicates_only_its_own_battery() {
+        let mut right = Player::new();
+        let mut left = Player::new().with_battery_led(true);
+        left.set_low_battery(true, 0);
+        assert_eq!(right.sample(0), (OFF, None));
+        assert_eq!(left.sample(0).0, Frame(Color::Off, Color::Red));
+        right.set_usb_power(true, 100);
+        assert_eq!(right.sample(100).0, Frame(Color::Green, Color::Off));
+        assert_eq!(left.sample(100).0, Frame(Color::Off, Color::Red));
     }
 
     #[test]
@@ -366,12 +714,10 @@ mod tests {
     #[test]
     fn pairing_and_its_result_cannot_be_overwritten_or_followed_by_stale_notices() {
         let mut player = Player::new();
-        player.request(Notice::LocalLow, 0);
-        player.request(Notice::PeerLow, 1); // Pairing also discards old queued warnings.
+        player.request(Notice::HostConnected, 0);
+        player.request(Notice::Profile(1), 1);
         player.pairing(PairingNotice::Open, 2);
         for notice in [
-            Notice::LocalLow,
-            Notice::PeerLow,
             Notice::HostConnected,
             Notice::Profile(1),
             Notice::SplitConnected,
@@ -382,7 +728,7 @@ mod tests {
         assert_eq!(player.sample(1002).0, Frame(Color::Blue, Color::Blue));
         player.pairing(PairingNotice::Success, 2000);
         player.request(Notice::SplitConnected, 2001);
-        player.request(Notice::LocalLow, 2002);
+        player.request(Notice::HostDisconnected, 2002);
         assert_eq!(player.sample(3999).0, Frame(Color::Green, Color::Green));
         assert_eq!(player.sample(4000), (OFF, None));
         // A genuinely new event works normally after the acknowledgement.
@@ -402,23 +748,23 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_and_charging_are_not_low_battery() {
+    fn unavailable_and_charging_clear_a_previous_low_battery() {
         let mut battery = LowBattery::new();
-        assert!(!battery.update(None, false, 0));
-        assert!(!battery.update(Some(255), false, 0));
-        assert!(!battery.update(Some(5), true, 0));
-        assert!(battery.update(Some(5), false, 0));
+        for (level, charging) in [(None, false), (Some(255), false), (Some(5), true)] {
+            battery.update(Some(5), false);
+            assert!(battery.is_low());
+            battery.update(level, charging);
+            assert!(!battery.is_low());
+        }
     }
 
     #[test]
-    fn low_battery_is_throttled_and_has_hysteresis() {
+    fn low_battery_has_hysteresis() {
         let mut battery = LowBattery::new();
-        assert!(battery.update(Some(20), false, 0));
-        assert!(!battery.update(Some(19), false, 59_999));
-        assert!(battery.update(Some(22), false, 60_000));
-        assert!(!battery.update(Some(25), false, 120_000));
-        assert!(!battery.update(Some(22), false, 180_000));
-        assert!(battery.update(Some(20), false, 180_000));
+        for (level, low) in [(20, true), (19, true), (22, true), (25, false), (22, false), (20, true)] {
+            battery.update(Some(level), false);
+            assert_eq!(battery.is_low(), low);
+        }
     }
 
     #[test]
@@ -436,8 +782,6 @@ mod tests {
             Notice::HostConnected,
             Notice::HostDisconnected,
             Notice::Profile(255),
-            Notice::LocalLow,
-            Notice::PeerLow,
         ] {
             let mut player = Player::new();
             player.request(notice, 10);

@@ -1,71 +1,45 @@
-# CoreX
+# CoreX-RMK
 
-Cornixのケースに対応した交換基板向けのファームウェアです。トラックボールとキー割り当てを本体で処理します。Bluetoothの接続名は **Cornix TB**、Vialの表示名は **CoreX** です。
+Cornix用の交換基板 CoreX のファームウェアです。右基板がUSB・Bluetooth接続と設定の保存を担当し、左基板は入力を右へ送ります。
 
-このリポジトリではファームウェアを配布します。設定用Webアプリ [CoreX Studio](https://corex-studio.pages.dev/) は別に管理しています。[Vial](https://get.vial.today/)もUSB接続で使えます。
+[ビルド手順](BUILDING.md) · [ファームのダウンロード](https://corex-studio.pages.dev/firmware) · [書き込み手順](docs/install.md)
 
-純正Cornixの左右セット向けは、別リポジトリ [CoreX-Cornix-RMK](https://github.com/yuchamichami/CoreX-Cornix-RMK) で管理しています。CoreX交換基板と組み合わせる純正左用ファームは、引き続きこちらに含みます。
+## 基板とモジュールでブランチを選ぶ
 
-## 書き込み済みのセットを使う
+左右にCoreXを使う構成の開発用です。右基板のRevとモジュールを選ぶと、対応するソースとビルド手順を開けます。
 
-以下の登録手順とLED表示は、左右ともCoreX v0.11.4以降を書き込んだセット向けです。旧版が入っている場合は、左右とも更新してから進めてください。
+| モジュール | Rev1.0 | Rev1.1 |
+| --- | --- | --- |
+| トラックボール | [Rev1.0](https://github.com/yuchamichami/CoreX-RMK/tree/codex/rev1.0/trackball) | [Rev1.1](https://github.com/yuchamichami/CoreX-RMK/tree/codex/rev1.1/trackball) |
+| トラックパッド | [Rev1.0](https://github.com/yuchamichami/CoreX-RMK/tree/codex/rev1.0/trackpad) | [Rev1.1](https://github.com/yuchamichami/CoreX-RMK/tree/codex/rev1.1/trackpad) |
+| FPCエンコーダー | [Rev1.0](https://github.com/yuchamichami/CoreX-RMK/tree/codex/rev1.0/encoder-fpc) | [Rev1.1](https://github.com/yuchamichami/CoreX-RMK/tree/codex/rev1.1/encoder-fpc) |
+| はんだ付けエンコーダー | [Rev1.0](https://github.com/yuchamichami/CoreX-RMK/tree/codex/rev1.0/encoder-soldered) | [Rev1.1](https://github.com/yuchamichami/CoreX-RMK/tree/codex/rev1.1/encoder-soldered) |
+| トラックポイント | [Rev1.0](https://github.com/yuchamichami/CoreX-RMK/tree/codex/rev1.0/trackpoint) | 対象外 |
 
-1. 左右の電源をONにします。
-2. **右側**をデータ通信対応のUSBケーブルでPCにつなぎます。左は無線で右につながります。
-3. 初回は[左右を登録](docs/usage.md#左右の登録をやり直す)します。登録済みなら、同じ相手へ自動で再接続します。
-4. 左のキーから文字が入力できることを確認し、右のキーとボールも試します。
+ブランチ名は `codex/基板Rev/モジュール` です。例えば右Rev1.1のトラックパッドをビルドするには、リポジトリのルートで次を実行します。
 
-v0.11.4では、固定位置のキーを5秒押して左右の登録を始めます。受付中は親指付近の2灯が青く点滅し、登録と保存ができると緑に2秒点灯します。電源ONやRESETだけでは、新しい相手の登録は始まりません。
+```sh
+git switch codex/rev1.1/trackpad
+./build-target.sh
+```
 
-初期配列では、ボールを動かした直後に **Jで左クリック、Kで中クリック、Lで右クリック**できます。**Iを長押ししながらボールを動かすとスクロール**、Iを短く押すと文字を入力します。
+左のCoreXは **Rev1.0のみ** です。左側のモジュールに対応するRev1.0ブランチで `./build-target.sh left` を実行します。トラックポイントは右専用です。
 
-Bluetoothで使う場合は、[PCとの接続手順](docs/usage.md#bluetoothで接続する)で **Cornix TB** を登録します。設定アプリを常駐させる必要はありません。
+## 基板ごとのピン配置とビルド設定
 
-左にまだCornix純正ファームが入っている場合は、先に[純正左の書き込み手順](docs/flashing.md#cornix純正左を初めて組み合わせる)を進めてください。CoreX右と純正ファームの左は接続できません。
+[Rev1.0（右・左）](docs/rev1.0.md) · [Rev1.1（右のみ）](docs/rev1.1.md)
 
-## キーやトラックボールを設定する
+共通のソースとテストは `main` で管理します。各ブランチは同じソースに構成別のビルドコマンドと解説を加えたものです。
 
-右をUSBで接続してVialを開き、**CoreX** を選びます。上の配列からキーを選び、下の候補を選ぶと本体へ反映されます。
+## コードの入口
 
-- [Vialでキー・感度・スクロールを変更する](docs/usage.md#vialで設定する)
-- [PCの切り替えと登録のやり直し](docs/usage.md#接続するpcを切り替える)
-- [左が反応しない・クリックできないとき](docs/usage.md#困ったとき)
-- [初期配列へ戻す](keymaps/README.md)
-
-<a id="ダウンロード"></a>
-
-## ファームウェアを更新する
-
-v0.11.8の初期配列では、右のL6を短押しするとF13、長押しするとレイヤー6になります。トラボ裏のスイッチはSpaceです。左の英数・かな兼用は維持します。トラボ裏が未割り当てかF14のままなら、更新後の初回起動でSpaceに変更します。他の割り当てや登録情報は保持します。UF2は[CoreX Studioのファームページ](https://corex-studio.pages.dev/firmware)からも取得できます。[検証状況](docs/validation.md)
-
-[ダウンロード](firmware/)と[書き込み手順](docs/flashing.md)を確認してください。配布履歴は[Releases](https://github.com/yuchamichami/CoreX-RMK/releases)にまとめています。
-
-| 手元の基板 | ファイル名 |
+| 変更箇所 | ソース |
 | --- | --- |
-| CoreX 右（R A14） | `CoreX-Right-v0.11.8-s140v6.uf2` または `s140v7` |
-| CoreX 左（L Rev1.0） | `CoreX-Left-v0.11.8-s140v6.uf2` または `s140v7` |
-| Cornix 純正左 | `Cornix-Stock-Left-v0.11.8.uf2` |
+| 基板ごとのGPIO・周辺機器の初期化 | [右](source/corex-rmk-pair/right/src/main.rs) · [左](source/corex-rmk-pair/left/src/main.rs) |
+| 左右間の設定送信と反映確認 | [左右通信](source/corex-rmk-upstream/rmk/src/split/modules.rs) · [右側の入力処理](source/corex-rmk-pair/right/src/left_modules.rs) |
+| StudioとVialの通信 | [VIAコマンド処理](source/corex-rmk-upstream/rmk/src/host/via/mod.rs) |
+| キー配列・LED | [初期配列](keymaps/) · [共通処理](source/corex-rmk-pair/shared/) |
 
-**CoreX左用とCornix純正左用は別のファイルです。** `s140v6`／`s140v7`は本体のブートローダ情報に合わせて選びます。確認方法と更新後の操作は[書き込み手順](docs/flashing.md#ファイルを選ぶ)に記載しています。
+[テスト](BUILDING.md#テストの範囲) · [配布ファイル](firmware/) · [変更履歴](CHANGELOG.md) · [ライセンス](THIRD_PARTY_NOTICES.md)
 
-## KeyCheckでキーを点検する
-
-初期配列では、[ブラウザー版KeyCheck](https://yuchamichami.github.io/key_check/)を開いて右をUSB接続するだけで、右のL6は短押しでF13、トラボ裏のスイッチはSpaceとして反応します。特別な点検モードやUSB接続の許可は不要です。L6を長押しすると、従来どおり接続操作のレイヤー6を使えます。
-
-トラボ裏が未割り当てかF14のままなら、右の更新だけでSpaceになります。設定の全初期化や左への書き込みは不要です。自分で別のキーを割り当てた場合は、その設定を保持します。L6など他の保存済み配列は変更しません。
-
-割り当てと無関係に物理キーを読み取りたい場合は、ChromeまたはEdgeの「CoreXを接続」も使えます。この方法だけは本体ごとに接続許可が必要です。点検中はStudioとVialを閉じてください。
-
-## 対応する基板と機能
-
-対象はCoreX R A14と、CoreX L Rev1.0または専用ファームを書き込んだCornix純正左です。CoreX-Proto-RMKの試作基板、Cornix純正右、ほかの基板には、この配布版を書き込まないでください。
-
-右のトラックボールはPAW3222に対応し、J3・J4のどちらのコネクタも使えます。2台同時接続は実機未確認です。左用はキー入力を右へ送るファームで、左のポインティングデバイスには対応していません。トラックパッド・トラックポイント・Cornix純正無線ドングルも、この配布版の対応対象に含みません。
-
-## 開発
-
-[ビルド手順](BUILDING.md) / [変更履歴](CHANGELOG.md) / [第三者ライセンス](THIRD_PARTY_NOTICES.md)
-
-CoreX-Proto-RMKから分離し、CoreX向けのファームソースと、ビルドに使うRMKのソースを管理しています。Studioの開発用ソースと配布物は含みません。
-
-ライセンスは各ファイルの宣言に従います。CornixおよびVialの公式ファームウェア／公式アプリではありません。
+CoreX StudioのWebアプリと[左右ともCornix純正の構成](https://github.com/yuchamichami/CoreX-Cornix-RMK)は別リポジトリで管理しています。

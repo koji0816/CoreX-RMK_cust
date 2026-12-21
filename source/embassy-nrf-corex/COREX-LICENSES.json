@@ -1,0 +1,7 @@
+{
+  "source": "https://github.com/embassy-rs/embassy/tree/3861d3088da30d40c777dc05d282352e68ec5511",
+  "sha256": {
+    "LICENSE-MIT": "83d04e56c5beb631d65d6bd7b78c9350083084acc19753a3e6e1b68806a607f5",
+    "LICENSE-APACHE": "64853d2f346cf20ad5a133c441e792d4b99b45adb2ef3acfa2b890d713e4ed0b"
+  }
+}

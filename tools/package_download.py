@@ -16,7 +16,7 @@ for image in manifest['images']:
     verify(image, path)
     files.append(path)
 files += [ROOT / name for name in ['firmware/manifest.json', 'firmware/SHA256SUMS',
-          'README.md', 'docs/usage.md', 'docs/flashing.md', 'docs/validation.md', 'keymaps/README.md',
+          'README.md', 'docs/usage.md', 'docs/install.md', 'firmware/README.md', 'firmware/rev1.0/README.md', 'firmware/rev1.1/README.md', 'keymaps/README.md',
           'keymaps/CoreX-default.vil', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD_PARTY_NOTICES.md']]
 files += [p for p in (ROOT / 'licenses').rglob('*') if p.is_file()]
 included = {path.resolve() for path in files}
@@ -24,7 +24,7 @@ included = {path.resolve() for path in files}
 
 def documentation(path):
     # A binary download has no source tree. Keep local guide links and direct
-    # development/source references to the exact public release instead.
+    # development/source references to the public source tree instead.
     def resolve(match):
         label, link = match.groups()
         url = urlsplit(link)
@@ -37,7 +37,7 @@ def documentation(path):
         if target in included or (target.is_dir() and any(p.is_relative_to(target) for p in included)):
             return match.group(0)
         kind = 'tree' if target.is_dir() else 'blob'
-        address = f'https://github.com/yuchamichami/CoreX-RMK/{kind}/{manifest["release"]}/{quote(relative)}'
+        address = f'https://github.com/yuchamichami/CoreX-RMK/{kind}/main/{quote(relative)}'
         return f'[{label}]({address}' + (f'#{url.fragment}' if url.fragment else '') + ')'
     return re.sub(r'\[([^\]]+)\]\(([^)]+)\)', resolve, path.read_text())
 out = ROOT / 'build/downloads' / f"CoreX-firmware-{manifest['release']}.zip"
@@ -50,12 +50,9 @@ with ZipFile(out, 'w', ZIP_DEFLATED) as archive:
             archive.write(path, path.relative_to(ROOT))
     archive.writestr('START-HERE.txt', '''CoreX firmware / Cornix TB
 
-書き込み済み製品を使う場合は docs/usage.md から始めてください。
-更新する場合はfirmwareフォルダに書き込み用のUF2があります。
-基板に合うファイルを選ぶ手順は docs/flashing.md を参照してください。
-CoreX-Right: CoreX右 / CoreX-Left: CoreX左 / Cornix-Stock-Left: Cornix純正左
-CoreX右・左は、ブートローダのSoftDeviceに合うs140v6またはs140v7を選びます。
-この配布版の実機での最終確認は未実施です。docs/validation.md を参照してください。
+まず firmware/README.md で右側の基板を選んでください。
+次に左側の基板とモジュールを確認してください。書き込み手順は docs/install.md にあります。
+左右ともCoreXの構成（v0.11.17）は実機確認前です。
 
 ファームのソースコード、ライセンス中の参照ファイル:
 https://github.com/yuchamichami/CoreX-RMK

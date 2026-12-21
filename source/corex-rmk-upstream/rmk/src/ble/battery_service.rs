@@ -59,6 +59,13 @@ pub(super) fn is_battery_cccd_handle(server: &Server<'_>, handle: u16) -> bool {
     battery_characteristics(server).any(|level| level.cccd_handle == Some(handle))
 }
 
+/// Descriptors remain discoverable when a cell has no valid measurement yet.
+/// Do not return the generated characteristic's default 0 as a real reading.
+pub(super) fn is_unavailable_battery_value(server: &Server<'_>, handle: u16) -> bool {
+    battery_characteristics(server).any(|c| c.handle == handle)
+        && !cached_battery_levels(server).any(|(c, _)| c.handle == handle)
+}
+
 fn cached_battery_levels<'a>(server: &'a Server<'_>) -> impl Iterator<Item = (Characteristic<u8>, u8)> + 'a {
     let central = core::iter::once((
         server.battery_service.level,
@@ -438,6 +445,11 @@ mod cache_tests {
         super::service_tests::assert_single_minimal_standard_bas(server.server.table(), server.battery_service.level);
         let original = BATTERY_STATUS.lock(|cache| cache.get());
 
+        BATTERY_STATUS.lock(|cache| cache.set(BatteryStatus::Unavailable));
+        assert!(super::is_unavailable_battery_value(&server, server.battery_service.level.handle));
+        assert!(!super::is_unavailable_battery_value(&server, server.battery_service.level.cccd_handle.unwrap()));
+        assert!(!super::is_unavailable_battery_value(&server, server.hid_service.report_map.handle));
+
         // A connection can begin long after this value was measured.
         BATTERY_STATUS.lock(|cache| {
             cache.set(BatteryStatus::Available {
@@ -447,6 +459,7 @@ mod cache_tests {
         });
         refresh_battery_levels(&server);
         assert_eq!(server.get(&server.battery_service.level).unwrap(), 67);
+        assert!(!super::is_unavailable_battery_value(&server, server.battery_service.level.handle));
 
         // A host that reads again, or subscribes late, need not wait for a
         // percentage-change event. The cached value remains available.
@@ -462,6 +475,17 @@ mod cache_tests {
         });
         refresh_battery_levels(&server);
         assert_eq!(server.get(&server.battery_service.level).unwrap(), 66);
+
+        // An invalid later sample must not expose a stale 66% through a read.
+        BATTERY_STATUS.lock(|cache| cache.set(BatteryStatus::Available {
+            charge_state: ChargeState::Unknown, level: None,
+        }));
+        assert!(super::is_unavailable_battery_value(&server, server.battery_service.level.handle));
+        // A genuinely measured 0% is still a valid result.
+        BATTERY_STATUS.lock(|cache| cache.set(BatteryStatus::Available {
+            charge_state: ChargeState::Discharging, level: Some(0),
+        }));
+        assert!(!super::is_unavailable_battery_value(&server, server.battery_service.level.handle));
 
         BATTERY_STATUS.lock(|cache| cache.set(original));
     }

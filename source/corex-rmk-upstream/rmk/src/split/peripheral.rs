@@ -67,6 +67,9 @@ pub async fn run_rmk_split_peripheral<
 
     #[cfg(feature = "_ble")]
     {
+        // FPC has six scanned columns and one independently debounced logical switch.
+        #[cfg(feature = "corex_modules")]
+        let cols = cols.max(7);
         // Exactly one link — the central.
         let mut resources: HostResources<DefaultPacketPool, 1, 4> = HostResources::new();
         let stack = trouble_host::new(controller, &mut resources)
@@ -286,6 +289,7 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                             level: None,
                         }.into())
                     },
+                    with_feature("corex_modules"): data = super::modules::uplink().fuse() => SplitMessage::CorexModule(data),
                     e = pointing_sub.next_message_pure().fuse() => SplitMessage::Pointing(e),
                     with_feature("_ble"): e = battery_sub.next_event().fuse() => SplitMessage::BatteryStatus(e),
                 }
@@ -306,6 +310,8 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                                         return;
                                     }
                                     synchronized = true;
+                                    #[cfg(feature = "corex_modules")]
+                                    super::modules::announce();
                                 }
                                 self.split_driver
                                     .write(&SplitMessage::BatteryStatus(
@@ -333,6 +339,8 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                             super::ble::request_pairing();
                             return;
                         }
+                        #[cfg(feature = "corex_modules")]
+                        SplitMessage::CorexModule(data) => super::modules::apply_remote(data),
                         SplitMessage::KeyboardIndicator(indicator) => {
                             // Publish KeyboardIndicator event
                             publish_event(LedIndicatorEvent::new(

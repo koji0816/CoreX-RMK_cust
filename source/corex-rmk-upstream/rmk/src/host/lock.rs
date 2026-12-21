@@ -16,8 +16,8 @@ pub(crate) struct HostLock<'a> {
     last_poll: Cell<Instant>,
     /// Start (and stay) unlocked — development escape hatch.
     insecure: bool,
-    /// How long an armed attempt survives without a refreshing poll. Vial
-    /// and Rynk pass 500 ms to tolerate a BLE WebHID round trip.
+    /// How long an armed attempt survives without a refreshing poll. Each
+    /// protocol selects its own window for host/transport scheduling delays.
     window: Duration,
     unlock_keys: &'a [(u8, u8)],
     keymap: &'a KeyMap<'a>,

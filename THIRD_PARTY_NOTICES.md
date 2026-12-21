@@ -84,3 +84,12 @@ Cornix is the original keyboard on which the left hardware and encoder presentat
 ## CoreX source provenance
 
 This repository was separated from [CoreX-Proto-RMK](https://github.com/yuchamichami/CoreX-Proto-RMK), based on commit `1fd1f6c2187fb76f428ffef7d7411e04b03ad82e` plus the subsequent CoreX production-board work (two PAW3222 ports, board GPIO/matrix configuration and Studio compatibility). That commit alone does not reproduce this snapshot. The exact source for this distribution is maintained in this repository. Original copyright notices are retained.
+
+## CoreX USB HAL snapshot
+
+`source/embassy-nrf-corex` vendors embassy-nrf 0.11.0, upstream commit
+`3861d3088da30d40c777dc05d282352e68ec5511`, under MIT OR Apache-2.0.
+The original license texts are retained in that directory. `COREX-PATCH.txt`
+records provenance and local changes for cancellation-safe USB transitions
+and shutdown before releasing the shared clock. Both keyboard crates use this
+local snapshot through their Cargo patch declarations.

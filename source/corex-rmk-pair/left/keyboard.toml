@@ -182,6 +182,9 @@ debounce_ms = 5
 subs = 8
 [event.battery_status]
 subs = 4
+[event.battery_adc]
+# Battery processor + display-only near-full estimate.
+subs = 2
 [event.peripheral_connected]
 subs = 2
 [event.central_connected]

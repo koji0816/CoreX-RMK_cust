@@ -81,7 +81,7 @@ jobs:
           arm_bin="$(brew --prefix osx-cross/arm/arm-none-eabi-gcc@8)/bin"
           "$arm_bin/arm-none-eabi-gcc" --version | grep -F '8.5.0_2'
           echo "$arm_bin" >> "$GITHUB_PATH"
-          rustup toolchain install 1.95.0-x86_64-apple-darwin --profile minimal --target thumbv7em-none-eabihf --component llvm-tools-preview
+          rustup toolchain install 1.95.0-x86_64-apple-darwin --profile minimal --target thumbv7em-none-eabihf --component llvm-tools-preview --component rust-src --force-non-host
           cargo +1.95.0-x86_64-apple-darwin install flip-link --version 0.1.12 --locked
       - name: Compare every paired UF2 byte for byte
         run: ./tools/build-paired.sh "${{ matrix.board }}"

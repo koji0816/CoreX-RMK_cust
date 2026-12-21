@@ -46,7 +46,7 @@ The unused STM32 maintenance utility `rmk-config/src/gen_usb_map.py` also accept
 
 ## PAW3222 wire protocol
 
-[`paw_wire.rs`](source/corex-rmk-pair/right/src/paw_wire.rs) retains its Apache-2.0 notice:
+[`paw_wire.rs`](../source/corex-rmk-pair/right/src/paw_wire.rs) retains its Apache-2.0 notice:
 
 > Copyright 2024 Google LLC; modifications 2025 sekigon-gonnoc. Rust adaptation 2026 CoreX prototype.
 
@@ -56,16 +56,16 @@ The working protocol and register sequence derive from [sekigon-gonnoc/zmk-drive
 
 The firmware links `nrf-sdc` 0.4.0 / `nrf-mpsl` 0.4.0 and their `*-sys` 0.3.0 crates. Their Rust wrappers and the linked binary libraries have different licenses:
 
-- Rust wrapper license texts: [nrf-sdc MIT](licenses/NRF-SDC-MIT.txt), [nrf-sdc Apache-2.0](licenses/NRF-SDC-APACHE-2.0.txt), [nrf-mpsl MIT](licenses/NRF-MPSL-MIT.txt), [nrf-mpsl Apache-2.0](licenses/NRF-MPSL-APACHE-2.0.txt).
-- Linked Nordic SoftDevice Controller / MPSL binary libraries: [Nordic 5-Clause](licenses/NORDIC-5-CLAUSE.txt), including the requirement to use this software only with a Nordic Semiconductor integrated circuit.
-- MPSL's included ARM functions: [ARM BSD-3-Clause attribution](licenses/ARM-MPSL-ATTRIBUTION.txt).
-- Additional Nordic/ARM source notices: [nrfx](licenses/NORDIC-NRFX.txt) and [CMSIS Apache-2.0](licenses/CMSIS-APACHE-2.0.txt).
+- Rust wrapper license texts: [nrf-sdc MIT](NRF-SDC-MIT.txt), [nrf-sdc Apache-2.0](NRF-SDC-APACHE-2.0.txt), [nrf-mpsl MIT](NRF-MPSL-MIT.txt), [nrf-mpsl Apache-2.0](NRF-MPSL-APACHE-2.0.txt).
+- Linked Nordic SoftDevice Controller / MPSL binary libraries: [Nordic 5-Clause](NORDIC-5-CLAUSE.txt), including the requirement to use this software only with a Nordic Semiconductor integrated circuit.
+- MPSL's included ARM functions: [ARM BSD-3-Clause attribution](ARM-MPSL-ATTRIBUTION.txt).
+- Additional Nordic/ARM source notices: [nrfx](NORDIC-NRFX.txt) and [CMSIS Apache-2.0](CMSIS-APACHE-2.0.txt).
 
 These are copied from the exact Cargo packages resolved by the lockfile, not paraphrased license grants. Keep these notices with binary redistribution.
 
 ## Cargo dependencies
 
-[`licenses/dependencies.json`](licenses/dependencies.json) lists the resolved registry dependency names, versions, declared licenses, upstream repositories, package checksums, and included license files. It covers the union of the right, left, pointing host-test, and vendored RMK host-test `Cargo.lock` files, including build, test, optional, and target-specific packages. [`licenses/dependencies/`](licenses/dependencies/) retains their original notices, including notices nested inside bundled source. Inclusion in the inventory does not imply that a package or every bundled source file is linked into the UF2.
+[`licenses/dependencies.json`](dependencies.json) lists the resolved registry dependency names, versions, declared licenses, upstream repositories, package checksums, and included license files. It covers the union of the right, left, pointing host-test, and vendored RMK host-test `Cargo.lock` files, including build, test, optional, and target-specific packages. [`licenses/dependencies/`](dependencies/) retains their original notices, including notices nested inside bundled source. Inclusion in the inventory does not imply that a package or every bundled source file is linked into the UF2.
 
 Run `python3 tools/check_licenses.py` to check lockfile coverage and the preserved notice hashes without downloading dependencies. `--crate-cache PATH` additionally compares package checksums and included archive notices against a Cargo registry cache directory. The four vendored RMK crates are covered by the RMK section above; the two CoreX firmware crates and the pointing host-test crate are local project sources rather than registry dependencies.
 
@@ -79,7 +79,7 @@ Cornix is the original keyboard on which the left hardware and encoder presentat
 
 ## 初期キーマップの参照元
 
-`keymaps/reference/cornix-default-keymap.vil` は、JezailFunderが配布しているCornixの初期設定ファイルです。取得元・ハッシュ・CoreXで変更した箇所は[keymaps/README.md](keymaps/README.md)に記載しています。
+`firmware/keymaps/reference/cornix-default-keymap.vil` は、JezailFunderが配布しているCornixの初期設定ファイルです。取得元・ハッシュ・CoreXで変更した箇所は[firmware/keymaps/README.md](../firmware/keymaps/README.md)に記載しています。
 
 ## CoreX source provenance
 

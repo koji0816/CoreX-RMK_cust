@@ -1,6 +1,8 @@
 # CoreX Rev1.1
 
-[開発用ブランチ一覧](https://github.com/yuchamichami/CoreX-RMK/tree/main) · [ビルド環境](../BUILDING.md) · [配布ファイル](../firmware/rev1.1/)
+[開発用ブランチ一覧](https://github.com/yuchamichami/CoreX-RMK/tree/main) · [ビルド環境](BUILDING.md) · [配布ファイル](../firmware/rev1.1/)
+
+[ファーム移植用の回路図](hardware/)
 
 ## 右基板
 

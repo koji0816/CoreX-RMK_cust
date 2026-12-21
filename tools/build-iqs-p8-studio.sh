@@ -3,7 +3,7 @@
 set -eu
 COREX_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 COREX_SIDE=right
-case "$COREX_SIDE" in right|left) ;; *) printf 'Use ./build.sh [right|left|stock-left|all] [s140v6|s140v7|both]\n' >&2; exit 2 ;; esac
+case "$COREX_SIDE" in right|left) ;; *) printf 'Use ./tools/build.sh [right|left|stock-left|all] [s140v6|s140v7|both]\n' >&2; exit 2 ;; esac
 COREX_BOARD=${COREX_BOARD:-raytac-r-a14}
 COREX_RAYTAC_APP_BASE=0x26000
 export COREX_RAYTAC_APP_BASE
@@ -18,7 +18,7 @@ if [ "$COREX_BOARD" != prototype ]; then
     case "${COREX_RAYTAC_APP_BASE:-}" in
         0x26000) COREX_SOFTDEVICE=s140v6; COREX_UF2_TARGET=raytac-$COREX_SIDE-26000 ;;
         0x27000) COREX_SOFTDEVICE=s140v7; COREX_UF2_TARGET=raytac-$COREX_SIDE-27000 ;;
-        *) printf 'Use ./build.sh right [s140v6|s140v7|both]\n' >&2; exit 2 ;;
+        *) printf 'Use ./tools/build.sh right [s140v6|s140v7|both]\n' >&2; exit 2 ;;
     esac
     KEYBOARD_TOML_PATH="$COREX_ROOT/source/corex-rmk-pair/$COREX_SIDE/keyboard-raytac.toml"
     COREX_REV=rev1.0
@@ -27,7 +27,7 @@ if [ "$COREX_BOARD" != prototype ]; then
         COREX_REV=rev1.1
     fi
 else
-    [ "$COREX_SIDE" = left ] || { printf 'The prototype configuration is only supported for the stock Cornix left. Use ./build.sh right for CoreX right.\n' >&2; exit 2; }
+    [ "$COREX_SIDE" = left ] || { printf 'The prototype configuration is only supported for the stock Cornix left. Use ./tools/build.sh right for CoreX right.\n' >&2; exit 2; }
     unset COREX_RAYTAC_APP_BASE
     KEYBOARD_TOML_PATH="$COREX_ROOT/source/corex-rmk-pair/left/keyboard.toml"
 fi

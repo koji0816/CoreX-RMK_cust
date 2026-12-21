@@ -42,8 +42,9 @@ cd CoreX-RMK
 配布版の照合環境はApple SiliconのmacOS、Arm GCC 8.5.0（Homebrewの `osx-cross/arm/arm-none-eabi-gcc@8` 8.5.0_2）、上記のRustとflip-linkです。コンパイラの異なる環境ではビルドできてもバイト列が変わることがあります。
 
 ```sh
+brew install osx-cross/arm/arm-none-eabi-binutils
 brew install osx-cross/arm/arm-none-eabi-gcc@8
-export PATH="$(brew --prefix arm-none-eabi-gcc@8)/bin:$PATH"
+export PATH="$(brew --prefix osx-cross/arm/arm-none-eabi-gcc@8)/bin:$PATH"
 arm-none-eabi-gcc --version
 ```
 

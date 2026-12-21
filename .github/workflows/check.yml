@@ -76,8 +76,9 @@ jobs:
           persist-credentials: false
       - name: Install the release toolchain
         run: |
+          brew install osx-cross/arm/arm-none-eabi-binutils
           brew install osx-cross/arm/arm-none-eabi-gcc@8
-          arm_bin="$(brew --prefix arm-none-eabi-gcc@8)/bin"
+          arm_bin="$(brew --prefix osx-cross/arm/arm-none-eabi-gcc@8)/bin"
           "$arm_bin/arm-none-eabi-gcc" --version | grep -F '8.5.0_2'
           echo "$arm_bin" >> "$GITHUB_PATH"
           rustup toolchain install 1.95.0 --profile minimal --target thumbv7em-none-eabihf --component llvm-tools-preview

@@ -7,9 +7,9 @@ __pycache__/
 *.bin
 *.log
 *.vil
-!keymaps/CoreX-Cornix-default.vil
-!keymaps/CoreX-default.vil
-!keymaps/reference/cornix-default-keymap.vil
+!firmware/keymaps/CoreX-Cornix-default.vil
+!firmware/keymaps/CoreX-default.vil
+!firmware/keymaps/reference/cornix-default-keymap.vil
 CURRENT.UF2
 INFO_UF2.TXT
 .env

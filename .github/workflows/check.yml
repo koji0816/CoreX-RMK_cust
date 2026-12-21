@@ -81,7 +81,14 @@ jobs:
           arm_bin="$(brew --prefix osx-cross/arm/arm-none-eabi-gcc@8)/bin"
           "$arm_bin/arm-none-eabi-gcc" --version | grep -F '8.5.0_2'
           echo "$arm_bin" >> "$GITHUB_PATH"
-          rustup toolchain install 1.95.0 --profile minimal --target thumbv7em-none-eabihf --component llvm-tools-preview
-          cargo +1.95.0 install flip-link --version 0.1.12 --locked
+          rustup toolchain install 1.95.0-x86_64-apple-darwin --profile minimal --target thumbv7em-none-eabihf --component llvm-tools-preview
+          cargo +1.95.0-x86_64-apple-darwin install flip-link --version 0.1.12 --locked
       - name: Compare every paired UF2 byte for byte
         run: ./tools/build-paired.sh "${{ matrix.board }}"
+      - name: Keep a mismatched image for comparison
+        if: failure() && hashFiles('build/firmware/*.uf2') != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: comparison-only-${{ matrix.board }}
+          path: build/firmware/*.uf2
+          retention-days: 1

@@ -8,6 +8,8 @@
 | `-trackpad.uf2` | [CoreX-trackpad-default.vil](CoreX-trackpad-default.vil) | `CoreXP81` |
 | `-trackpoint.uf2`（Rev1.0のみ） | [CoreX-trackpoint-default.vil](CoreX-trackpoint-default.vil) | `CoreXTP1` |
 
+CoreX StudioでダウンロードしたRev1.0の標準版 `CoreX-Right-rev1.0-v0.11.15.uf2` にはモジュール名が付きません。この場合も [CoreX-default.vil](CoreX-default.vil) を使います。
+
 たとえば右のPORT 1にトラックパッド、PORT 2にトラックボールをつないでいる場合は、トラックパッド用を選びます。エンコーダー用の `-trackball.uf2`（はんだ付け）と `-encoder.uf2`（FPC）には同じ初期配列を使います。
 
 1. 右基板をUSBでつなぎ、[Vial](https://vial.rocks/) の **File → Save current layout** で今の配列を保存します。

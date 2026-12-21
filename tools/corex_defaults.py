@@ -10,7 +10,7 @@ from pathlib import Path
 from default_keymap import generate, rmk_action
 
 ROOT = Path(__file__).resolve().parents[1]
-DEST = ROOT / 'keymaps/CoreX-default.vil'
+DEST = ROOT / 'firmware/keymaps/CoreX-default.vil'
 
 
 def generate_corex():

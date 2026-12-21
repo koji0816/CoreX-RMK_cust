@@ -1,6 +1,6 @@
 # ビルドと検証
 
-[Rev1.0の構成表](docs/rev1.0.md) · [Rev1.1の構成表](docs/rev1.1.md)
+[Rev1.0の構成表](rev1.0.md) · [Rev1.1の構成表](rev1.1.md)
 
 Rust 1.95.0、Python 3.11以降、`flip-link` 0.1.12を使用します。CoreX Studioは別リポジトリで管理し、ファームのビルドには不要です。
 
@@ -23,7 +23,7 @@ Vial定義の圧縮に使うliblzmaはソースから静的にビルドし、ホ
 
 ## 対象を選ぶ
 
-左右CoreX用のv0.11.17は、各モジュールのブランチで `./build-target.sh` を実行するか、mainから直接ビルドします。たとえば右Rev1.1のトラックボールと左Rev1.0のトラックパッドなら、次の2本を使います。
+左右CoreX用のv0.11.17は、各モジュールのブランチで `./tools/build-target.sh` を実行するか、mainから直接ビルドします。たとえば右Rev1.1のトラックボールと左Rev1.0のトラックパッドなら、次の2本を使います。
 
 ```sh
 tools/build-modules.sh Right-rev1.1 trackball
@@ -38,18 +38,18 @@ tools/build-modules.sh Left-rev1.0 trackpad
 
 | 基板 | PORT 1の用途 | コマンド |
 | --- | --- | --- |
-| rev1.0 | FPCエンコーダー（開発時の既定） | `./build.sh right s140v6` |
-| rev1.0 | トラックボール、または直付けエンコーダーを使う構成 | `./build.sh soldered-right s140v6` |
-| rev1.1 | トラックボール（開発時の既定） | `./build-minew.sh s140v6 trackball` |
-| rev1.1 | FPCエンコーダー | `./build-minew.sh s140v6 encoder-fpc` |
+| rev1.0 | FPCエンコーダー（開発時の既定） | `./tools/build.sh right s140v6` |
+| rev1.0 | トラックボール、または直付けエンコーダーを使う構成 | `./tools/build.sh soldered-right s140v6` |
+| rev1.1 | トラックボール（開発時の既定） | `./tools/build-minew.sh s140v6 trackball` |
+| rev1.1 | FPCエンコーダー | `./tools/build-minew.sh s140v6 encoder-fpc` |
 
 全行ともPORT 2はトラックボールです。FPCエンコーダーとトラックパッド、トラックポイントはPORT 1を共用するため、同時には使えません。
 
 左基板は種類を確認してから選びます。CoreX左は `left`、Cornix純正左は `stock-left` です。
 
 ```sh
-./build.sh left s140v6
-./build.sh stock-left
+./tools/build.sh left s140v6
+./tools/build.sh stock-left
 ```
 
 `build.sh` の第1引数は `right`・`soldered-right`・`encoder-right`・`left`・`stock-left`・`all`、第2引数は `s140v6`・`s140v7`・`both` です。省略時は右側の両SoftDevice版を生成します。純正左は専用の開始アドレスを使い、第2引数の影響を受けません。
@@ -62,7 +62,7 @@ tools/build-modules.sh Left-rev1.0 trackpad
 
 保存設定のスキーマは `0xA805CEFB` です。Vial定義には実基板に合わせた5セルの位置補正があり、Studioも同じ対応表で読み書きします。
 
-`tools/git-metadata/git` は、保存互換性に影響するRMKの基準commit識別値を固定します。実ソースは同梱の修正版です。詳細は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を参照してください。
+`tools/git-metadata/git` は、保存互換性に影響するRMKの基準commit識別値を固定します。実ソースは同梱の修正版です。詳細は [THIRD_PARTY_NOTICES.md](../licenses/THIRD_PARTY_NOTICES.md) を参照してください。
 
 `keyboard.toml` はStudioの共通座標と純正左の基準も兼ねるため残しています。rev1.0右の標準は `keyboard-raytac-encoder.toml`、直付け用は `keyboard-raytac.toml` を使用します。ルートの `build.sh` を使い、右をfeatureなしで直接ビルドしないでください。
 

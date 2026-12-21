@@ -118,7 +118,7 @@ class BoardSelectionTests(unittest.TestCase):
                 result = subprocess.run(['/bin/sh', str(ROOT / 'tools/build-board.sh'), *args],
                                         cwd=ROOT, env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 2)
-                self.assertIn('Use ./build.sh', result.stderr)
+                self.assertIn('Use ./tools/build.sh', result.stderr)
 
     def test_board_and_side_must_match(self):
         for board, side in [('raytac-r-a14', 'left'), ('raytac-l-rev1', 'right')]:

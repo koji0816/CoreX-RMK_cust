@@ -39,7 +39,7 @@ palette.setColor(QPalette.Highlight, QColor('#137c79'))
 app.setPalette(palette)
 
 definition = json.loads((root / 'source/corex-rmk-pair/right/vial.json').read_text())
-preset = json.loads((root / 'keymaps/CoreX-Cornix-default.vil').read_text())
+preset = json.loads((root / 'firmware/keymaps/CoreX-Cornix-default.vil').read_text())
 # Rendering-only metadata: layer count and protocol come from the preset;
 # macro/morse counts are the unchanged RMK defaults for this firmware.
 recreate_keyboard_keycodes(SimpleNamespace(

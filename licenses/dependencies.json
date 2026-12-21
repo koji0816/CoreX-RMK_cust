@@ -470,7 +470,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/bt-hci",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -482,7 +482,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -491,7 +491,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/bt-hci",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -503,7 +503,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -512,7 +512,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/btuuid",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -524,7 +524,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -823,7 +823,7 @@
     "license": "Apache-2.0",
     "repository": "https://github.com/brendanzab/codespan",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -832,7 +832,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -881,7 +881,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/Eolu/const-gen-derive",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -891,7 +891,7 @@
       "source/corex-rmk-pair/left/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -1046,7 +1046,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/rust-embedded/cortex-m",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -1058,7 +1058,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -1067,7 +1067,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/rust-embedded/cortex-m",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -1079,7 +1079,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -1088,7 +1088,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/rust-embedded/cortex-m",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -1099,7 +1099,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -1108,7 +1108,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/rust-embedded/cortex-m",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -1119,7 +1119,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -1484,7 +1484,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/knurling-rs/defmt",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -1495,7 +1495,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -1546,7 +1546,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/knurling-rs/defmt",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -1557,7 +1557,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -1566,7 +1566,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/knurling-rs/defmt",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -1576,7 +1576,7 @@
       "source/corex-rmk-pair/left/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -1585,7 +1585,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/kobzol/rust-delegate",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -1594,7 +1594,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -1809,7 +1809,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -1818,7 +1818,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -1827,7 +1827,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -1836,7 +1836,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -1845,7 +1845,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -1857,7 +1857,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -1866,7 +1866,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -1876,7 +1876,7 @@
       "source/corex-rmk-pair/left/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -1885,7 +1885,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -1895,7 +1895,7 @@
       "source/corex-rmk-pair/left/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -1904,7 +1904,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -1916,7 +1916,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -1925,7 +1925,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -1937,7 +1937,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -1946,7 +1946,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -1958,7 +1958,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -1967,7 +1967,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -1978,7 +1978,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -1987,7 +1987,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -1999,7 +1999,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2008,7 +2008,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2020,7 +2020,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2029,7 +2029,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2038,7 +2038,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2066,7 +2066,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2075,7 +2075,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2084,7 +2084,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2093,7 +2093,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2102,7 +2102,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2114,7 +2114,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2123,7 +2123,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2135,7 +2135,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2144,7 +2144,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2156,7 +2156,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2165,7 +2165,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2177,7 +2177,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2186,7 +2186,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2198,7 +2198,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2207,7 +2207,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2219,7 +2219,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2228,7 +2228,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2239,7 +2239,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2248,7 +2248,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embassy-rs/embassy",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2259,7 +2259,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2287,7 +2287,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/embedded-graphics/embedded-graphics",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2296,7 +2296,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2519,7 +2519,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/rust-embedded-community/embedded-storage",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2531,7 +2531,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2766,7 +2766,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-hal",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2775,7 +2775,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2784,7 +2784,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-hal",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2793,7 +2793,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2802,7 +2802,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-hal",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2811,7 +2811,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2820,7 +2820,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-hal",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2829,7 +2829,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2838,7 +2838,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-hal",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2847,7 +2847,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2856,7 +2856,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-hal",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2865,7 +2865,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2874,7 +2874,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-hal",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2883,7 +2883,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2892,7 +2892,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-pacs",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2901,7 +2901,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2910,7 +2910,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-pacs",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2919,7 +2919,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2928,7 +2928,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-pacs",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2937,7 +2937,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2946,7 +2946,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-pacs",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2955,7 +2955,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2964,7 +2964,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-pacs",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2973,7 +2973,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -2982,7 +2982,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-pacs",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2991,7 +2991,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -3000,7 +3000,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-pacs",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -3009,7 +3009,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -3018,7 +3018,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-pacs",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -3027,7 +3027,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -3036,7 +3036,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-pacs",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -3045,7 +3045,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -3054,7 +3054,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-pacs",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -3063,7 +3063,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -3072,7 +3072,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-pacs",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -3081,7 +3081,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -5059,7 +5059,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/knurling-rs/defmt",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -5069,7 +5069,7 @@
       "source/corex-rmk-pair/left/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -6099,7 +6099,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/rust-embedded/riscv",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -6108,7 +6108,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -6153,7 +6153,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/rust-embedded/riscv",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -6162,7 +6162,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -7063,7 +7063,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/bugadani/somni",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -7072,7 +7072,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -7817,7 +7817,7 @@
     "license": "Apache-2.0 OR MIT",
     "repository": "https://github.com/embassy-rs/trouble",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -7829,7 +7829,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -7838,7 +7838,7 @@
     "license": "Apache-2.0 OR MIT",
     "repository": null,
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -7850,7 +7850,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -8113,7 +8113,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": null,
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -8125,7 +8125,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -8134,7 +8134,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": null,
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 as an option but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -8146,7 +8146,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -8578,7 +8578,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-hal",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -8587,7 +8587,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -8596,7 +8596,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-hal",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -8605,7 +8605,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {
@@ -8614,7 +8614,7 @@
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/esp-rs/esp-hal",
     "license_files": [
-      "LICENSE-APACHE"
+      "licenses/LICENSE-APACHE"
     ],
     "note": "The crates.io package declares Apache-2.0 but omits the license text; this distribution includes the standard Apache License 2.0 text. See the upstream repository for source copyright notices.",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -8623,7 +8623,7 @@
       "source/corex-rmk-upstream/rmk/Cargo.lock"
     ],
     "license_file_sha256": {
-      "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      "licenses/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     }
   },
   {

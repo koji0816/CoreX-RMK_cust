@@ -9,4 +9,4 @@
 
 基板の番号が分からない場合は、[CoreX Studioの写真で見分けられます](https://corex-studio.pages.dev/firmware#downloads)。左右ともCornix純正の場合は [純正基板用のファーム](https://github.com/yuchamichami/CoreX-Cornix-RMK) を使ってください。
 
-[書き込みと設定](../docs/install.md) · [旧版](archive/) · [チェックサム](SHA256SUMS)
+[書き込みと設定](../docs/install.md) · [Vialの初期配列](keymaps/) · [旧版](archive/) · [チェックサム](SHA256SUMS)

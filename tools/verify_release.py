@@ -112,13 +112,13 @@ def verify_modules(root, dist, manifest, sums, args):
             continue
         binary = verify(image, dist / name)
         if half == 'Right':
-            verify_identity(binary, module, assembly)
+            verify_identity(binary, module, assembly, version)
         print('PASS distribution ' + name)
         checked += 1
         if assembly != 'corex-pair':
             continue
         path = builds.pop(Path(name).name, None)
-        if path is None and (args.rebuilt or args.require_identical):
+        if path is None and (args.rebuilt or (args.require_identical and not args.module_build)):
             path = root / 'build/firmware' / Path(name).name
         if path is None:
             continue
@@ -127,19 +127,22 @@ def verify_modules(root, dist, manifest, sums, args):
                        uf2_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
         verify(rebuilt, path)
         if half == 'Right':
-            verify_identity(data, module, assembly)
+            verify_identity(data, module, assembly, version)
         if args.require_identical:
-            require(rebuilt['uf2_sha256'] == image['uf2_sha256'], 'Nonidentical rebuild: ' + name)
+            require(rebuilt['uf2_sha256'] == image['uf2_sha256'] and data == binary,
+                    f"Nonidentical rebuild: {name} (UF2 {rebuilt['uf2_sha256']}, expected {image['uf2_sha256']})")
         verify_rebuilt_schema(root, (args.target_dir or root / 'build/target') / half.lower(), manifest, required=True)
         print('PASS module build ' + path.name)
     require(checked and not builds and not expected, 'Unmatched side, module or rebuild')
 
 
-def verify_identity(binary, module, assembly):
+def verify_identity(binary, module, assembly, version):
     uid = {'trackpad': b'CoreXP81', 'trackpoint': b'CoreXTP1'}.get(module, b'CoreXRY1')
     require(uid in binary, 'Unexpected Vial ID')
     if assembly == 'corex-pair':
-        require(b'2833' in binary, 'Missing paired firmware version')
+        major, minor, patch = map(int, version.split('.'))
+        via_version = str((major << 16) | (minor << 8) | patch).encode('ascii')
+        require(via_version in binary, 'Missing paired firmware version')
     offset = binary.index(b'\xfd7zXZ\0')
     decoder = lzma.LZMADecompressor()
     decoder.decompress(binary[offset:])
@@ -155,7 +158,7 @@ def main():
     parser.add_argument('--side', choices=['minew-right-26000', 'raytac-right-26000', 'raytac-right-27000', 'raytac-left-26000', 'raytac-left-27000', 'left', 'both'], default='both',
                         help='side to verify (default: both)')
     parser.add_argument('--rebuilt', action='store_true', help='also validate build/firmware structure, bounds, paths and available schema metadata')
-    parser.add_argument('--require-identical', action='store_true', help='also require rebuilt images to be byte-identical to the distribution')
+    parser.add_argument('--require-identical', action='store_true', help='check exact bytes for all paired images, or only the files named by --module-build')
     parser.add_argument('--target-dir', type=Path, help='Cargo target cache for checking rebuilt schema')
     parser.add_argument('--development', action='store_true', help='check the legacy five-image development package')
     parser.add_argument('--module-build', type=Path, action='append', help='also verify a rebuilt CoreX pair UF2 and its .bin')

@@ -11,8 +11,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCKFILES = (
-    "source/corex-rmk-pair/right/Cargo.lock",
-    "source/corex-rmk-pair/left/Cargo.lock",
+    "source/Cargo.lock",
     "tools/pointing-host-tests/Cargo.lock",
     "source/corex-rmk-upstream/rmk/Cargo.lock",
 )

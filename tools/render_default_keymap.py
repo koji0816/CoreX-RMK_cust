@@ -65,7 +65,7 @@ def svg_text(x, y, value, size=24, weight=500, color='#20242a', anchor='middle')
 
 
 def make_svg():
-    preset = json.loads((ROOT / 'keymaps/CoreX-Cornix-default.vil').read_text())
+    preset = json.loads((ROOT / 'firmware/keymaps/CoreX-Cornix-default.vil').read_text())
     definition = json.loads((ROOT / 'source/corex-rmk-pair/right/vial.json').read_text())
     layer = preset['layout'][0]
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" viewBox="0 0 {WIDTH} {HEIGHT}">',

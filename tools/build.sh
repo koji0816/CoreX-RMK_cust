@@ -1,10 +1,10 @@
 #!/bin/sh
 # Build application-only firmware. Never accesses a connected keyboard.
 set -eu
-COREX_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+COREX_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 COREX_SIDE=${1:-right}
 COREX_VARIANT=${2:-both}
-case "$COREX_SIDE" in right|encoder-right|soldered-right|left|stock-left|all) ;; *) echo 'Usage: ./build.sh [right|soldered-right|encoder-right|left|stock-left|all] [s140v6|s140v7|both]' >&2; exit 2 ;; esac
+case "$COREX_SIDE" in right|encoder-right|soldered-right|left|stock-left|all) ;; *) echo 'Usage: ./tools/build.sh [right|soldered-right|encoder-right|left|stock-left|all] [s140v6|s140v7|both]' >&2; exit 2 ;; esac
 case "$COREX_VARIANT" in s140v6|s140v7|both) ;; *) echo 'Choose s140v6, s140v7 or both' >&2; exit 2 ;; esac
 # Do not inherit a board/configuration from another build invocation.
 unset COREX_BOARD COREX_RAYTAC_APP_BASE KEYBOARD_TOML_PATH

@@ -81,26 +81,17 @@ impl crate::KeyboardTomlConfig {
                             );
                         }
                         if let Some(timeout) = &entry.timeout {
-                            let timeout_ms = timeout.0;
-                            if timeout_ms == 0 {
-                                return Err(
-                                    "keyboard.toml: [[behavior.auto_mouse_layer]].timeout must be at least 1ms"
-                                        .to_string(),
-                                );
-                            }
-                            if timeout_ms > u32::MAX as u64 {
-                                return Err(format!(
-                                    "keyboard.toml: [[behavior.auto_mouse_layer]].timeout must be <= {}ms (~49 days), got {}ms",
-                                    u32::MAX,
-                                    timeout_ms
-                                ));
-                            }
+                            validate_aml_duration("timeout", timeout)?;
                         }
-                        if (entry.deactivate_on_key == Some(true) || entry.reset_timeout_on_key == Some(true))
-                            && self.event.action.subs == 0
-                        {
+                        if let Some(post_click_timeout) = &entry.post_click_timeout {
+                            validate_aml_duration("post_click_timeout", post_click_timeout)?;
+                        }
+                        if let Some(prior_idle_time) = &entry.prior_idle_time {
+                            validate_aml_duration("prior_idle_time", prior_idle_time)?;
+                        }
+                        if entry.requires_action_event() && self.event.action.subs == 0 {
                             return Err(
-                                "keyboard.toml: [[behavior.auto_mouse_layer]].deactivate_on_key / reset_timeout_on_key require [event.action] subs to be at least 1".to_string(),
+                                "keyboard.toml: [[behavior.auto_mouse_layer]] action-driven options (deactivate_on_key / reset_timeout_on_key / stay_until_mouse_key / post_click_timeout / prior_idle_time / keep_on_modifier) require [event.action] subs to be at least 1".to_string(),
                             );
                         }
                         if seen_device_ids.contains(&entry.device_id) {
@@ -129,4 +120,21 @@ impl crate::KeyboardTomlConfig {
             None => Ok(default),
         }
     }
+}
+
+fn validate_aml_duration(field: &str, duration: &crate::DurationMillis) -> Result<(), String> {
+    let ms = duration.0;
+    if ms == 0 {
+        return Err(format!(
+            "keyboard.toml: [[behavior.auto_mouse_layer]].{field} must be at least 1ms"
+        ));
+    }
+    if ms > u32::MAX as u64 {
+        return Err(format!(
+            "keyboard.toml: [[behavior.auto_mouse_layer]].{field} must be <= {}ms (~49 days), got {}ms",
+            u32::MAX,
+            ms
+        ));
+    }
+    Ok(())
 }

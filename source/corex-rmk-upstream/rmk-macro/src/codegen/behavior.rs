@@ -519,6 +519,17 @@ fn expand_auto_mouse_layer(auto_mouse_layer: &[AutoMouseLayer]) -> proc_macro2::
         };
         let deactivate_on_key = cfg.deactivate_on_key;
         let reset_timeout_on_key = cfg.reset_timeout_on_key;
+        let stay_until_mouse_key = cfg.stay_until_mouse_key;
+        let post_click_timeout = match cfg.post_click_timeout_ms {
+            Some(ms) => quote! { ::core::option::Option::Some(::embassy_time::Duration::from_millis(#ms)) },
+            None => quote! { ::core::option::Option::None },
+        };
+        let prior_idle_time = match cfg.prior_idle_time_ms {
+            Some(ms) => quote! { ::core::option::Option::Some(::embassy_time::Duration::from_millis(#ms)) },
+            None => quote! { ::core::option::Option::None },
+        };
+        let keep_on_modifier = cfg.keep_on_modifier;
+        let ignore_higher_layer = cfg.ignore_higher_layer;
         let exception_idents: Vec<_> = cfg
             .extra_mouse_keys
             .iter()
@@ -538,6 +549,11 @@ fn expand_auto_mouse_layer(auto_mouse_layer: &[AutoMouseLayer]) -> proc_macro2::
                 deactivate_on_key: #deactivate_on_key,
                 extra_mouse_keys: &[#(#exception_tokens),*],
                 reset_timeout_on_key: #reset_timeout_on_key,
+                stay_until_mouse_key: #stay_until_mouse_key,
+                post_click_timeout: #post_click_timeout,
+                prior_idle_time: #prior_idle_time,
+                keep_on_modifier: #keep_on_modifier,
+                ignore_higher_layer: #ignore_higher_layer,
             }
         }
     });

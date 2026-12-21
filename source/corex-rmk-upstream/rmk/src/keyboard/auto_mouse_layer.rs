@@ -10,10 +10,12 @@
 //! `device_id == None` (if any) is used as a fallback. Events that match
 //! neither are ignored.
 //!
-//! The `deactivate_on_key` / `reset_timeout_on_key` options are
-//! driven by [`ActionEvent`]s, published when a key action resolves. Tap-hold,
-//! morse, and tap dance keys are therefore classified by their final result;
-//! see [`keypress_step`] for the actions that cannot be classified.
+//! Action-driven options (`deactivate_on_key`, `reset_timeout_on_key`,
+//! `stay_until_mouse_key`, `post_click_timeout`, `prior_idle_time`,
+//! `keep_on_modifier`) are driven by [`ActionEvent`]s, published when a key
+//! action resolves. Tap-hold, morse, and tap dance keys are therefore
+//! classified by their final result; see [`classify_action`] for how each
+//! action variant is classified.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -30,7 +32,8 @@ use crate::AUTO_MOUSE_LAYER_MAX_NUM;
 use crate::config::AutoMouseLayerConfig;
 use crate::core_traits::Runnable;
 use crate::event::{
-    ActionEvent, Axis, AxisValType, EventSubscriber, LayerChangeEvent, PointingEvent, SubscribableEvent,
+    ActionEvent, Axis, AxisValType, EventSubscriber, KeyboardEventPos, LayerChangeEvent, PointingEvent,
+    SubscribableEvent,
 };
 use crate::keymap::KeyMap;
 use crate::processor::Processor;
@@ -57,8 +60,10 @@ pub fn set_auto_mouse_layer_enabled(enabled: bool) {
 /// [`Runnable`] for the auto mouse layer task.
 ///
 /// Always subscribes to [`PointingEvent`] and [`LayerChangeEvent`]; additionally subscribes
-/// to [`ActionEvent`] only when an entry sets `deactivate_on_key` or `reset_timeout_on_key`,
-/// so `[event.action].subs` (default `0`) only needs to be raised to `1` when opting into those options.
+/// to [`ActionEvent`] only when an entry sets an action-driven option (`deactivate_on_key`,
+/// `reset_timeout_on_key`, `stay_until_mouse_key`, `post_click_timeout`, `prior_idle_time`,
+/// or `keep_on_modifier`), so `[event.action].subs` (default `0`) only needs to be raised
+/// to `1` when opting into those options.
 /// If those options are set while `[event.action].subs` resolves to `0`, startup panics; raise
 /// it via a `keyboard.toml` pointed to by `KEYBOARD_TOML_PATH`.
 /// Construct with [`AutoMouseLayerRunner::new`] and pass to `run_all!`. If the keymap has no
@@ -69,9 +74,10 @@ pub fn set_auto_mouse_layer_enabled(enabled: bool) {
 pub struct AutoMouseLayerRunner<'a, 'k> {
     keymap: &'a KeyMap<'k>,
     entries: Vec<EntryState, AUTO_MOUSE_LAYER_MAX_NUM>,
-    /// `true` if any entry has `deactivate_on_key` or `reset_timeout_on_key` set,
-    /// so action events must be inspected.
+    /// `true` if any entry sets an action-driven option, so action events must be inspected.
     any_action_event_configured: bool,
+    /// Currently held mouse keys and exempted modifiers (for drag / modifier-hold protection).
+    held: HeldKeys,
 }
 
 impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
@@ -94,7 +100,12 @@ impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
             // a misconfigured Rust-API caller bypassing AutoMouseLayerConfig::new.
             let mut config = config;
             config.threshold = config.threshold.max(1);
-            any_action_event_configured |= config.deactivate_on_key || config.reset_timeout_on_key;
+            any_action_event_configured |= config.deactivate_on_key
+                || config.reset_timeout_on_key
+                || config.stay_until_mouse_key
+                || config.post_click_timeout.is_some()
+                || config.prior_idle_time.is_some()
+                || config.keep_on_modifier;
             let device_id = config.device_id;
             if entries
                 .push(EntryState {
@@ -102,6 +113,8 @@ impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
                     self_activated: false,
                     deadline: None,
                     overlap_warned: false,
+                    clicked: false,
+                    last_typing_key_at: None,
                 })
                 .is_err()
             {
@@ -115,6 +128,7 @@ impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
             keymap,
             entries,
             any_action_event_configured,
+            held: HeldKeys::default(),
         }
     }
 
@@ -130,9 +144,15 @@ impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
         if !is_cursor_motion(&event, self.entries[idx].config.threshold) {
             return;
         }
+        let now = Instant::now();
+        if !should_handle_pointing(&self.entries[idx], self.keymap.get_activated_layer(), now) {
+            return;
+        }
         let target_layer = self.entries[idx].config.target_layer;
         let activated_by_us = self.keymap.activate_layer_if_inactive(target_layer);
-        if pointing_step(&mut self.entries, idx, Instant::now(), activated_by_us) == PointingOutcome::OverlapFirstSeen {
+        if pointing_step(&mut self.entries, idx, now, activated_by_us, &self.held)
+            == PointingOutcome::OverlapFirstSeen
+        {
             warn!(
                 "auto_mouse_layer: layer {} is already active when motion was detected; \
                  the layer is likely driven by another key (MO/TG). The auto mouse layer \
@@ -144,11 +164,13 @@ impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
 
     async fn on_layer_change_event(&mut self, LayerChangeEvent(top): LayerChangeEvent) {
         // Layer turned off externally (MO/TG key etc.) — release our hold.
+        // Physical held-key state is preserved because ActionEvent delivers paired releases.
         let keymap = self.keymap;
         for entry in self.entries.iter_mut() {
             if entry.self_activated && !keymap.is_layer_active(entry.config.target_layer) {
                 entry.self_activated = false;
                 entry.deadline = None;
+                entry.clicked = false;
                 trace!(
                     "auto_mouse_layer: cleared tracking for layer {} (top now {})",
                     entry.config.target_layer, top
@@ -158,15 +180,60 @@ impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
     }
 
     async fn on_action_event(&mut self, event: ActionEvent) {
-        if !event.keyboard_event.pressed || !self.any_action_event_configured {
+        if !self.any_action_event_configured {
             return;
         }
-        if !self.entries.iter().any(|e| e.self_activated) {
-            return;
-        }
-        for layer in keypress_step(&mut self.entries, event.action, Instant::now()) {
+        for layer in action_step(&mut self.entries, &mut self.held, event, Instant::now()) {
             self.keymap.deactivate_layer_if_active(layer);
         }
+    }
+}
+
+const MAX_HELD_KEYS: usize = 8;
+
+/// Tracks currently held mouse keys and exempted modifiers across press/release pairs.
+#[derive(Clone, Debug, Default)]
+struct HeldKeys {
+    mouse: Vec<KeyboardEventPos, MAX_HELD_KEYS>,
+    keep_modifiers: Vec<KeyboardEventPos, MAX_HELD_KEYS>,
+}
+
+impl HeldKeys {
+    fn clear(&mut self) {
+        self.mouse.clear();
+        self.keep_modifiers.clear();
+    }
+
+    fn press_mouse(&mut self, pos: KeyboardEventPos) {
+        if !self.mouse.contains(&pos) {
+            let _ = self.mouse.push(pos);
+        }
+    }
+
+    fn press_keep_modifier(&mut self, pos: KeyboardEventPos) {
+        if !self.keep_modifiers.contains(&pos) {
+            let _ = self.keep_modifiers.push(pos);
+        }
+    }
+
+    /// Remove `pos` from held tracking, returning `(was_mouse, was_keep_modifier)`.
+    fn release(&mut self, pos: KeyboardEventPos) -> (bool, bool) {
+        let mut was_mouse = false;
+        let mut was_keep_mod = false;
+        if let Some(i) = self.mouse.iter().position(|p| *p == pos) {
+            self.mouse.swap_remove(i);
+            was_mouse = true;
+        }
+        if let Some(i) = self.keep_modifiers.iter().position(|p| *p == pos) {
+            self.keep_modifiers.swap_remove(i);
+            was_keep_mod = true;
+        }
+        (was_mouse, was_keep_mod)
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.mouse.is_empty() && self.keep_modifiers.is_empty()
     }
 }
 
@@ -177,12 +244,34 @@ struct EntryState {
     /// `true` while this entry is holding the layer active. Multiple entries
     /// may hold the same layer simultaneously when they share `target_layer`.
     self_activated: bool,
-    /// Set when the entry is self-activated; the layer is deactivated when this
-    /// time is reached unless further motion pushes the deadline forward.
+    /// Set when the entry has an active timeout; the layer is deactivated when
+    /// this time is reached unless paused by a held mouse/modifier key or pushed
+    /// forward. `None` while `self_activated` means no timeout is currently armed
+    /// (e.g. `stay_until_mouse_key` pre-click or suspended during drag/modifier hold).
     deadline: Option<Instant>,
     /// Whether we have already warned about the entry's layer overlapping a
     /// manually-activated layer.
     overlap_warned: bool,
+    /// `true` once a mouse key has been pressed during the current activation.
+    clicked: bool,
+    /// Timestamp of the last typing (`NonMouse`) key press observed for this entry,
+    /// used to enforce [`AutoMouseLayerConfig::prior_idle_time`].
+    last_typing_key_at: Option<Instant>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyClass {
+    /// Mouse HID key (`MouseBtn1..8`, `MouseUp..`, `MouseWheel*`, `MouseAccel*`).
+    Mouse,
+    /// Modifier exempted by `keep_on_modifier` (`HidKeyCode::is_modifier()`,
+    /// `Action::Modifier(_)`, `Action::OneShotModifier(_)`).
+    KeepModifier,
+    /// Key or modifier explicitly exempted via `extra_mouse_keys` (or empty `Action::Modifier`).
+    ExtraKey,
+    /// Unclassifiable action (layer switches, macros, Again/Repeat, GraveEscape, User, etc.).
+    Unclassifiable,
+    /// Typing / non-mouse key. Updates `last_typing_key_at` and deactivates when `deactivate_on_key`.
+    NonMouse,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -197,14 +286,15 @@ impl AutoMouseLayerRunner<'_, '_> {
         for layer in disable_step(&mut self.entries) {
             self.keymap.deactivate_layer_if_active(layer);
         }
+        self.held.clear();
     }
 
     fn deadline(&self) -> Option<Instant> {
-        earliest_deadline(&self.entries)
+        earliest_deadline(&self.entries, &self.held)
     }
 
     async fn on_deadline(&mut self) {
-        for layer in timeout_step(&mut self.entries, Instant::now()) {
+        for layer in timeout_step(&mut self.entries, Instant::now(), &self.held) {
             self.keymap.deactivate_layer_if_active(layer);
         }
     }
@@ -218,7 +308,7 @@ impl Runnable for AutoMouseLayerRunner<'_, '_> {
         let mut sub = <Self as Processor>::subscriber();
         assert!(
             !self.any_action_event_configured || crate::ACTION_EVENT_SUB_SIZE != 0,
-            "auto_mouse_layer: deactivate_on_key / reset_timeout_on_key need `[event.action] subs = 1`"
+            "auto_mouse_layer: action-driven options (deactivate_on_key / reset_timeout_on_key / stay_until_mouse_key / post_click_timeout / prior_idle_time / keep_on_modifier) need `[event.action] subs = 1`"
         );
         let mut action_sub = self.any_action_event_configured.then(ActionEvent::subscriber);
         loop {
@@ -262,8 +352,38 @@ impl Runnable for AutoMouseLayerRunner<'_, '_> {
     }
 }
 
-fn earliest_deadline(entries: &[EntryState]) -> Option<Instant> {
-    entries.iter().filter_map(|e| e.deadline).min()
+fn is_entry_paused_by_held(cfg: &AutoMouseLayerConfig, held: &HeldKeys) -> bool {
+    let mouse_pauses = !held.mouse.is_empty()
+        && (cfg.stay_until_mouse_key || cfg.post_click_timeout.is_some() || cfg.reset_timeout_on_key);
+    let mod_pauses = !held.keep_modifiers.is_empty() && cfg.keep_on_modifier;
+    mouse_pauses || mod_pauses
+}
+
+/// Whether `entry` should process cursor motion at `now` given the highest active layer `top_layer`.
+///
+/// - `ignore_higher_layer` applies unconditionally (both before and during activation) so
+///   scrolling on a higher layer never arms AML underneath and never cancels an in-flight
+///   `post_click_timeout` or re-arms an indefinite hold.
+/// - `prior_idle_time` applies only to initial activation (`!entry.self_activated`).
+fn should_handle_pointing(entry: &EntryState, top_layer: u8, now: Instant) -> bool {
+    if entry.config.ignore_higher_layer && top_layer > entry.config.target_layer {
+        return false;
+    }
+    if !entry.self_activated
+        && let (Some(idle), Some(last_key)) = (entry.config.prior_idle_time, entry.last_typing_key_at)
+        && now.saturating_duration_since(last_key) < idle
+    {
+        return false;
+    }
+    true
+}
+
+fn earliest_deadline(entries: &[EntryState], held: &HeldKeys) -> Option<Instant> {
+    entries
+        .iter()
+        .filter(|e| e.self_activated && !is_entry_paused_by_held(&e.config, held))
+        .filter_map(|e| e.deadline)
+        .min()
 }
 
 /// Drop all automatic holds, returning each owned layer exactly once. Entries
@@ -279,6 +399,7 @@ fn disable_step(entries: &mut [EntryState]) -> Vec<u8, AUTO_MOUSE_LAYER_MAX_NUM>
         entry.self_activated = false;
         entry.deadline = None;
         entry.overlap_warned = false;
+        entry.clicked = false;
     }
     released
 }
@@ -309,15 +430,18 @@ fn layer_shared_with_other(entries: &[EntryState], idx: usize, layer: u8) -> boo
         .any(|(i, e)| i != idx && e.self_activated && e.config.target_layer == layer)
 }
 
-fn timeout_step(entries: &mut [EntryState], now: Instant) -> Vec<u8, AUTO_MOUSE_LAYER_MAX_NUM> {
+fn timeout_step(entries: &mut [EntryState], now: Instant, held: &HeldKeys) -> Vec<u8, AUTO_MOUSE_LAYER_MAX_NUM> {
     let mut released: Vec<u8, AUTO_MOUSE_LAYER_MAX_NUM> = Vec::new();
     for i in 0..entries.len() {
-        let expired = entries[i].self_activated && entries[i].deadline.is_some_and(|d| d <= now);
+        let expired = entries[i].self_activated
+            && !is_entry_paused_by_held(&entries[i].config, held)
+            && entries[i].deadline.is_some_and(|d| d <= now);
         if !expired {
             continue;
         }
         entries[i].self_activated = false;
         entries[i].deadline = None;
+        entries[i].clicked = false;
         let layer = entries[i].config.target_layer;
         if !layer_still_held(entries, layer) {
             let _ = released.push(layer);
@@ -326,17 +450,43 @@ fn timeout_step(entries: &mut [EntryState], now: Instant) -> Vec<u8, AUTO_MOUSE_
     released
 }
 
-fn pointing_step(entries: &mut [EntryState], idx: usize, now: Instant, activated_by_us: bool) -> PointingOutcome {
+fn pointing_step(
+    entries: &mut [EntryState],
+    idx: usize,
+    now: Instant,
+    activated_by_us: bool,
+    held: &HeldKeys,
+) -> PointingOutcome {
     let target_layer = entries[idx].config.target_layer;
     let shared_with_other = layer_shared_with_other(entries, idx, target_layer);
     let entry = &mut entries[idx];
-    if activated_by_us || shared_with_other {
+    if activated_by_us || (!entry.self_activated && shared_with_other) {
         entry.self_activated = true;
         entry.overlap_warned = false;
-        entry.deadline = Some(now + entry.config.timeout);
+        // If a mouse button (e.g. MouseBtn3 on base layer) was already held before
+        // motion started, mark `clicked = true` so releasing it arms `post_click_timeout`.
+        entry.clicked = !held.mouse.is_empty();
+        entry.deadline = if entry.config.stay_until_mouse_key || is_entry_paused_by_held(&entry.config, held) {
+            None
+        } else {
+            Some(now + entry.config.timeout)
+        };
         PointingOutcome::Holding
     } else if entry.self_activated {
-        entry.deadline = Some(now + entry.config.timeout);
+        if is_entry_paused_by_held(&entry.config, held) {
+            if entry.config.stay_until_mouse_key
+                || entry.config.post_click_timeout.is_some()
+                || (!held.keep_modifiers.is_empty() && entry.config.keep_on_modifier)
+            {
+                entry.deadline = None;
+            }
+        } else if entry.config.stay_until_mouse_key {
+            entry.clicked = false;
+            entry.deadline = None;
+        } else {
+            entry.clicked = false;
+            entry.deadline = Some(now + entry.config.timeout);
+        }
         PointingOutcome::Idle
     } else if !entry.overlap_warned {
         entry.overlap_warned = true;
@@ -346,66 +496,183 @@ fn pointing_step(entries: &mut [EntryState], idx: usize, now: Instant, activated
     }
 }
 
-/// Handle a key press for opt-in entries: release entries whose layer should deactivate,
-/// or extend the deadline for entries opted into `reset_timeout_on_key`. Returns the
-/// layers that no sibling still holds after this step.
+/// Classify a resolved [`Action`] for a given [`AutoMouseLayerConfig`].
 ///
 /// Actions that emit no single keycode/modifier set (layer switches, macros,
-/// `Again`/`Repeat`, `GraveEscape`, ...) are unclassifiable and never deactivate;
-/// the timeout path clears the layer instead.
-fn keypress_step(entries: &mut [EntryState], action: Action, now: Instant) -> Vec<u8, AUTO_MOUSE_LAYER_MAX_NUM> {
-    let mut released: Vec<u8, AUTO_MOUSE_LAYER_MAX_NUM> = Vec::new();
-    for i in 0..entries.len() {
-        if !entries[i].self_activated {
-            continue;
+/// `Again`/`Repeat`, `GraveEscape`, `User`, ...) are [`KeyClass::Unclassifiable`]:
+/// they never deactivate the layer and never update `last_typing_key_at`.
+fn classify_action(cfg: &AutoMouseLayerConfig, action: Action) -> KeyClass {
+    match action {
+        // The repeated keycode is unknown here; treat as unclassifiable
+        // so a repeated mouse key is not misclassified as non-mouse.
+        Action::Key(KeyCode::Hid(HidKeyCode::Again)) => KeyClass::Unclassifiable,
+        Action::Key(kc) => match kc {
+            KeyCode::Hid(hid) if hid.is_mouse_key() => KeyClass::Mouse,
+            KeyCode::Hid(hid) if cfg.keep_on_modifier && hid.is_modifier() => KeyClass::KeepModifier,
+            _ if cfg.extra_mouse_keys.contains(&kc) => KeyClass::ExtraKey,
+            _ => KeyClass::NonMouse,
+        },
+        Action::KeyWithModifier(hid, _) | Action::OneShotKey(hid) => {
+            if hid.is_mouse_key() {
+                KeyClass::Mouse
+            } else if cfg.keep_on_modifier && hid.is_modifier() {
+                KeyClass::KeepModifier
+            } else if cfg.extra_mouse_keys.contains(&KeyCode::Hid(hid)) {
+                KeyClass::ExtraKey
+            } else {
+                KeyClass::NonMouse
+            }
         }
-        let cfg = &entries[i].config;
-        // Classify: does this key press cause deactivation for this entry?
-        // Only meaningful when `deactivate_on_key` is set.
-        let causes_deactivation = cfg.deactivate_on_key
-            && match action {
-                // The repeated keycode is unknown here; treat as unclassifiable
-                // so a repeated mouse key is not misclassified as non-mouse.
-                Action::Key(KeyCode::Hid(HidKeyCode::Again)) => false,
-                Action::Key(kc) => match kc {
-                    KeyCode::Hid(hid) if hid.is_mouse_key() => false,
-                    _ => !cfg.extra_mouse_keys.contains(&kc),
-                },
-                Action::KeyWithModifier(hid, _) | Action::OneShotKey(hid) => {
-                    if hid.is_mouse_key() {
-                        false
-                    } else {
-                        !cfg.extra_mouse_keys.contains(&KeyCode::Hid(hid))
+        // A modifier-only action (e.g. MT hold) is kept when `keep_on_modifier` is set;
+        // otherwise it deactivates unless every contained modifier is covered by
+        // `extra_mouse_keys` — mirroring how plain modifier keys behave.
+        Action::Modifier(modifiers) => {
+            if cfg.keep_on_modifier {
+                KeyClass::KeepModifier
+            } else {
+                let covered = cfg
+                    .extra_mouse_keys
+                    .iter()
+                    .fold(ModifierCombination::new(), |acc, kc| match kc {
+                        KeyCode::Hid(hid) => acc | hid.to_hid_modifiers(),
+                        _ => acc,
+                    });
+                if (modifiers & !covered).into_bits() == 0 {
+                    KeyClass::ExtraKey
+                } else {
+                    KeyClass::NonMouse
+                }
+            }
+        }
+        Action::OneShotModifier(_) => {
+            if cfg.keep_on_modifier {
+                KeyClass::KeepModifier
+            } else {
+                KeyClass::Unclassifiable
+            }
+        }
+        _ => KeyClass::Unclassifiable,
+    }
+}
+
+/// Handle a key press or release [`ActionEvent`] across all entries:
+/// - Records `last_typing_key_at` on `NonMouse` presses even when inactive (for `prior_idle_time`).
+/// - Deactivates entries with `deactivate_on_key` on `NonMouse` presses.
+/// - Tracks held mouse keys and exempted modifiers across press/release so drags and
+///   modifier-assisted clicks never expire mid-operation, arming `post_click_timeout`
+///   (or fallback `timeout`) once released.
+///
+/// Returns the layers that no sibling still holds after this step.
+fn action_step(
+    entries: &mut [EntryState],
+    held: &mut HeldKeys,
+    event: ActionEvent,
+    now: Instant,
+) -> Vec<u8, AUTO_MOUSE_LAYER_MAX_NUM> {
+    let mut released: Vec<u8, AUTO_MOUSE_LAYER_MAX_NUM> = Vec::new();
+    let pos = event.keyboard_event.pos;
+    let action = event.action;
+
+    if event.keyboard_event.pressed {
+        let mut any_mouse = false;
+        let mut any_keep_mod = false;
+
+        for i in 0..entries.len() {
+            match classify_action(&entries[i].config, action) {
+                KeyClass::NonMouse => {
+                    entries[i].last_typing_key_at = Some(now);
+                    if entries[i].self_activated {
+                        if entries[i].config.deactivate_on_key {
+                            entries[i].self_activated = false;
+                            entries[i].deadline = None;
+                            entries[i].overlap_warned = false;
+                            entries[i].clicked = false;
+                            let layer = entries[i].config.target_layer;
+                            if !layer_still_held(entries, layer) {
+                                let _ = released.push(layer);
+                            }
+                        } else if entries[i].config.reset_timeout_on_key
+                            && !entries[i].config.stay_until_mouse_key
+                            && entries[i].config.post_click_timeout.is_none()
+                        {
+                            let timeout = entries[i].config.timeout;
+                            extend_deadline(&mut entries[i], now, timeout);
+                        }
                     }
                 }
-                // A modifier-only action (e.g. MT hold) deactivates unless every
-                // contained modifier is covered by a modifier keycode listed in
-                // `extra_mouse_keys` — mirroring how plain modifier keys behave.
-                Action::Modifier(modifiers) => {
-                    let covered = cfg
-                        .extra_mouse_keys
-                        .iter()
-                        .fold(ModifierCombination::new(), |acc, kc| match kc {
-                            KeyCode::Hid(hid) => acc | hid.to_hid_modifiers(),
-                            _ => acc,
-                        });
-                    (modifiers & !covered).into_bits() != 0
+                KeyClass::Mouse => {
+                    any_mouse = true;
+                    if entries[i].self_activated {
+                        entries[i].clicked = true;
+                        if entries[i].config.stay_until_mouse_key
+                            || entries[i].config.post_click_timeout.is_some()
+                        {
+                            entries[i].deadline = None;
+                        } else if entries[i].config.reset_timeout_on_key {
+                            let timeout = entries[i].config.timeout;
+                            extend_deadline(&mut entries[i], now, timeout);
+                        }
+                    }
                 }
-                // Unclassifiable (layer switches, macros, Again/Repeat, GraveEscape, ...):
-                // leave the layer intact; the timeout path handles it.
-                _ => false,
-            };
-        if causes_deactivation {
-            entries[i].self_activated = false;
-            entries[i].deadline = None;
-            entries[i].overlap_warned = false;
-            let layer = entries[i].config.target_layer;
-            if !layer_still_held(entries, layer) {
-                let _ = released.push(layer);
+                KeyClass::KeepModifier => {
+                    any_keep_mod = true;
+                    if entries[i].self_activated {
+                        entries[i].deadline = None;
+                    }
+                }
+                KeyClass::ExtraKey | KeyClass::Unclassifiable => {
+                    if entries[i].self_activated
+                        && entries[i].config.reset_timeout_on_key
+                        && !entries[i].config.stay_until_mouse_key
+                        && entries[i].config.post_click_timeout.is_none()
+                    {
+                        let timeout = entries[i].config.timeout;
+                        extend_deadline(&mut entries[i], now, timeout);
+                    }
+                }
             }
-        } else if cfg.reset_timeout_on_key {
-            let timeout = cfg.timeout;
-            extend_deadline(&mut entries[i], now, timeout);
+        }
+
+        if any_mouse {
+            held.press_mouse(pos);
+        }
+        if any_keep_mod {
+            held.press_keep_modifier(pos);
+        }
+        return released;
+    }
+
+    let (was_mouse, was_keep_mod) = held.release(pos);
+    if !was_mouse && !was_keep_mod {
+        return released;
+    }
+
+    for entry in entries.iter_mut() {
+        if !entry.self_activated {
+            continue;
+        }
+        let relevant = (was_mouse
+            && (entry.config.stay_until_mouse_key
+                || entry.config.post_click_timeout.is_some()
+                || entry.config.reset_timeout_on_key))
+            || (was_keep_mod && entry.config.keep_on_modifier);
+        if !relevant || is_entry_paused_by_held(&entry.config, held) {
+            continue;
+        }
+        if entry.clicked
+            && let Some(d) = entry
+                .config
+                .post_click_timeout
+                .or_else(|| entry.config.stay_until_mouse_key.then_some(entry.config.timeout))
+        {
+            entry.deadline = Some(now + d);
+            continue;
+        }
+        if !entry.config.stay_until_mouse_key && entry.config.reset_timeout_on_key {
+            let timeout = entry.config.timeout;
+            extend_deadline(entry, now, timeout);
+        } else if !entry.config.stay_until_mouse_key && entry.deadline.is_none() {
+            entry.deadline = Some(now + entry.config.timeout);
         }
     }
     released
@@ -438,7 +705,7 @@ fn is_cursor_motion(event: &PointingEvent, threshold: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::{AxisEvent, AxisValType};
+    use crate::event::{AxisEvent, AxisValType, KeyboardEvent};
 
     fn axis(axis: Axis, value: i16) -> AxisEvent {
         AxisEvent {
@@ -464,6 +731,29 @@ mod tests {
         PointingEvent { device_id, axes }
     }
 
+    fn press_at(action: Action, row: u8, col: u8) -> ActionEvent {
+        ActionEvent {
+            action,
+            keyboard_event: KeyboardEvent::key(row, col, true),
+        }
+    }
+
+    fn release_at(action: Action, row: u8, col: u8) -> ActionEvent {
+        ActionEvent {
+            action,
+            keyboard_event: KeyboardEvent::key(row, col, false),
+        }
+    }
+
+    fn keypress_step(
+        entries: &mut [EntryState],
+        action: Action,
+        now: Instant,
+    ) -> Vec<u8, AUTO_MOUSE_LAYER_MAX_NUM> {
+        let mut held = HeldKeys::default();
+        action_step(entries, &mut held, press_at(action, 0, 0), now)
+    }
+
     fn entry(device_id: Option<u8>) -> EntryState {
         EntryState {
             config: AutoMouseLayerConfig {
@@ -474,10 +764,17 @@ mod tests {
                 deactivate_on_key: false,
                 extra_mouse_keys: &[],
                 reset_timeout_on_key: false,
+                stay_until_mouse_key: false,
+                post_click_timeout: None,
+                prior_idle_time: None,
+                keep_on_modifier: false,
+                ignore_higher_layer: false,
             },
             self_activated: false,
             deadline: None,
             overlap_warned: false,
+            clicked: false,
+            last_typing_key_at: None,
         }
     }
 
@@ -648,16 +945,20 @@ mod tests {
     #[test]
     fn disable_step_preserves_manually_active_layer() {
         let mut entries = [entry_with_layer(Some(0), 2), active_entry(Some(1), 3)];
+        let held = HeldKeys::default();
         // Motion on an already active manual layer does not acquire ownership.
         assert_eq!(
-            pointing_step(&mut entries, 0, at(100), false),
+            pointing_step(&mut entries, 0, at(100), false, &held),
             PointingOutcome::OverlapFirstSeen
         );
 
         assert_eq!(disable_step(&mut entries).as_slice(), &[3]);
         assert!(!entries[0].overlap_warned);
         // After a later OFF/ON, new motion can acquire a genuinely inactive layer.
-        assert_eq!(pointing_step(&mut entries, 0, at(200), true), PointingOutcome::Holding);
+        assert_eq!(
+            pointing_step(&mut entries, 0, at(200), true, &held),
+            PointingOutcome::Holding
+        );
         assert_eq!(entries[0].deadline, Some(at(300)));
     }
 
@@ -768,10 +1069,11 @@ mod tests {
     #[test]
     fn timeout_step_releases_layer_when_last_holder_expires() {
         let mut entries = [entry_with_layer(Some(1), 3)];
+        let held = HeldKeys::default();
         entries[0].self_activated = true;
         entries[0].deadline = Some(at(100));
 
-        let released = timeout_step(&mut entries, at(150));
+        let released = timeout_step(&mut entries, at(150), &held);
 
         assert_eq!(released.as_slice(), &[3]);
         assert!(!entries[0].self_activated);
@@ -781,12 +1083,13 @@ mod tests {
     #[test]
     fn timeout_step_keeps_shared_layer_alive_while_a_sibling_still_holds_it() {
         let mut entries = [entry_with_layer(Some(1), 2), entry_with_layer(Some(2), 2)];
+        let held = HeldKeys::default();
         entries[0].self_activated = true;
         entries[0].deadline = Some(at(50));
         entries[1].self_activated = true;
         entries[1].deadline = Some(at(500));
 
-        let released = timeout_step(&mut entries, at(100));
+        let released = timeout_step(&mut entries, at(100), &held);
 
         assert!(released.is_empty());
         assert!(!entries[0].self_activated);
@@ -798,12 +1101,13 @@ mod tests {
     #[test]
     fn timeout_step_releases_shared_layer_when_all_holders_expire_simultaneously() {
         let mut entries = [entry_with_layer(Some(1), 4), entry_with_layer(Some(2), 4)];
+        let held = HeldKeys::default();
         entries[0].self_activated = true;
         entries[0].deadline = Some(at(50));
         entries[1].self_activated = true;
         entries[1].deadline = Some(at(80));
 
-        let released = timeout_step(&mut entries, at(100));
+        let released = timeout_step(&mut entries, at(100), &held);
 
         assert_eq!(released.as_slice(), &[4]);
         assert!(!entries[0].self_activated);
@@ -813,10 +1117,11 @@ mod tests {
     #[test]
     fn timeout_step_ignores_entries_that_are_not_self_activated() {
         let mut entries = [entry_with_layer(Some(1), 1)];
+        let held = HeldKeys::default();
         entries[0].self_activated = false;
         entries[0].deadline = Some(at(10));
 
-        let released = timeout_step(&mut entries, at(500));
+        let released = timeout_step(&mut entries, at(500), &held);
 
         assert!(released.is_empty());
     }
@@ -824,8 +1129,9 @@ mod tests {
     #[test]
     fn pointing_step_holds_layer_when_activation_succeeds() {
         let mut entries = [entry_with_layer(Some(1), 2)];
+        let held = HeldKeys::default();
 
-        let outcome = pointing_step(&mut entries, 0, at(1000), true);
+        let outcome = pointing_step(&mut entries, 0, at(1000), true, &held);
 
         assert_eq!(outcome, PointingOutcome::Holding);
         assert!(entries[0].self_activated);
@@ -836,10 +1142,11 @@ mod tests {
     #[test]
     fn pointing_step_piggybacks_on_a_sibling_that_already_holds_the_shared_layer() {
         let mut entries = [entry_with_layer(Some(1), 2), entry_with_layer(Some(2), 2)];
+        let held = HeldKeys::default();
         entries[0].self_activated = true;
         entries[0].deadline = Some(at(500));
 
-        let outcome = pointing_step(&mut entries, 1, at(1000), false);
+        let outcome = pointing_step(&mut entries, 1, at(1000), false, &held);
 
         assert_eq!(outcome, PointingOutcome::Holding);
         assert!(entries[1].self_activated);
@@ -851,24 +1158,26 @@ mod tests {
     #[test]
     fn pointing_step_warns_once_when_layer_is_externally_active() {
         let mut entries = [entry_with_layer(Some(1), 2)];
+        let held = HeldKeys::default();
 
-        let first = pointing_step(&mut entries, 0, at(1000), false);
+        let first = pointing_step(&mut entries, 0, at(1000), false, &held);
         assert_eq!(first, PointingOutcome::OverlapFirstSeen);
         assert!(!entries[0].self_activated);
         assert!(entries[0].deadline.is_none());
         assert!(entries[0].overlap_warned);
 
-        let second = pointing_step(&mut entries, 0, at(1100), false);
+        let second = pointing_step(&mut entries, 0, at(1100), false, &held);
         assert_eq!(second, PointingOutcome::Idle);
     }
 
     #[test]
     fn pointing_step_extends_deadline_on_repeated_motion_from_holding_entry() {
         let mut entries = [entry_with_layer(Some(1), 3)];
+        let held = HeldKeys::default();
         entries[0].self_activated = true;
         entries[0].deadline = Some(at(200));
 
-        let outcome = pointing_step(&mut entries, 0, at(1000), false);
+        let outcome = pointing_step(&mut entries, 0, at(1000), false, &held);
 
         assert_eq!(outcome, PointingOutcome::Idle);
         assert!(entries[0].self_activated);
@@ -878,12 +1187,13 @@ mod tests {
     #[test]
     fn pointing_step_resets_overlap_warned_when_we_regain_hold() {
         let mut entries = [entry_with_layer(Some(1), 2)];
+        let held = HeldKeys::default();
 
-        let first = pointing_step(&mut entries, 0, at(1000), false);
+        let first = pointing_step(&mut entries, 0, at(1000), false, &held);
         assert_eq!(first, PointingOutcome::OverlapFirstSeen);
         assert!(entries[0].overlap_warned);
 
-        let second = pointing_step(&mut entries, 0, at(1100), true);
+        let second = pointing_step(&mut entries, 0, at(1100), true, &held);
         assert_eq!(second, PointingOutcome::Holding);
         assert!(entries[0].self_activated);
         assert!(!entries[0].overlap_warned);
@@ -893,12 +1203,13 @@ mod tests {
     #[test]
     fn timeout_step_releases_multiple_distinct_layers_that_expire_together() {
         let mut entries = [entry_with_layer(Some(1), 3), entry_with_layer(Some(2), 5)];
+        let held = HeldKeys::default();
         entries[0].self_activated = true;
         entries[0].deadline = Some(at(100));
         entries[1].self_activated = true;
         entries[1].deadline = Some(at(150));
 
-        let released = timeout_step(&mut entries, at(200));
+        let released = timeout_step(&mut entries, at(200), &held);
 
         assert_eq!(released.len(), 2);
         assert!(released.contains(&3));
@@ -910,10 +1221,11 @@ mod tests {
     #[test]
     fn timeout_step_expires_entry_when_deadline_equals_now() {
         let mut entries = [entry_with_layer(Some(1), 3)];
+        let held = HeldKeys::default();
         entries[0].self_activated = true;
         entries[0].deadline = Some(at(100));
 
-        let released = timeout_step(&mut entries, at(100));
+        let released = timeout_step(&mut entries, at(100), &held);
 
         assert_eq!(released.as_slice(), &[3]);
         assert!(!entries[0].self_activated);
@@ -1403,5 +1715,620 @@ mod tests {
 
         assert!(released.is_empty());
         assert!(entries[0].deadline.is_none());
+    }
+
+    // ── Extended AML features ────────────────────────────────────────────
+
+    fn corex_style_entry() -> EntryState {
+        let config = AutoMouseLayerConfig::new(None, 2, Duration::from_millis(700), 1)
+            .with_deactivate_on_key(&[])
+            .with_reset_timeout_on_key()
+            .with_stay_until_mouse_key()
+            .with_post_click_timeout(Duration::from_millis(250))
+            .with_prior_idle_time(Duration::from_millis(200))
+            .with_keep_on_modifier()
+            .with_ignore_higher_layer();
+        EntryState {
+            config,
+            self_activated: false,
+            deadline: None,
+            overlap_warned: false,
+            clicked: false,
+            last_typing_key_at: None,
+        }
+    }
+
+    #[test]
+    fn builder_methods_configure_extended_aml_fields() {
+        let cfg = corex_style_entry().config;
+        assert_eq!(cfg.target_layer, 2);
+        assert_eq!(cfg.timeout, Duration::from_millis(700));
+        assert!(cfg.deactivate_on_key);
+        assert!(cfg.reset_timeout_on_key);
+        assert!(cfg.stay_until_mouse_key);
+        assert_eq!(cfg.post_click_timeout, Some(Duration::from_millis(250)));
+        assert_eq!(cfg.prior_idle_time, Some(Duration::from_millis(200)));
+        assert!(cfg.keep_on_modifier);
+        assert!(cfg.ignore_higher_layer);
+    }
+
+    #[test]
+    fn stay_until_mouse_key_holds_indefinitely_until_click_then_exits_after_post_click_timeout() {
+        let mut entries = [corex_style_entry()];
+        let mut held = HeldKeys::default();
+
+        assert_eq!(
+            pointing_step(&mut entries, 0, at(1000), true, &held),
+            PointingOutcome::Holding
+        );
+        assert!(entries[0].self_activated);
+        assert!(!entries[0].clicked);
+        assert!(entries[0].deadline.is_none());
+        assert!(earliest_deadline(&entries, &held).is_none());
+
+        // Even 60 seconds later with no click, AML stays active.
+        assert!(timeout_step(&mut entries, at(61_000), &held).is_empty());
+        assert!(entries[0].self_activated);
+
+        // Press MouseBtn1: clicked = true, deadline stays suspended while held.
+        let btn1 = Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn1));
+        assert!(action_step(&mut entries, &mut held, press_at(btn1, 1, 2), at(62_000)).is_empty());
+        assert!(entries[0].clicked);
+        assert!(entries[0].deadline.is_none());
+        assert!(earliest_deadline(&entries, &held).is_none());
+
+        // Release MouseBtn1: arms 250ms post_click_timeout.
+        assert!(action_step(&mut entries, &mut held, release_at(btn1, 1, 2), at(62_050)).is_empty());
+        assert!(held.is_empty());
+        assert_eq!(entries[0].deadline, Some(at(62_300)));
+        assert_eq!(earliest_deadline(&entries, &held), Some(at(62_300)));
+
+        // Still active at +249ms; expires at +250ms.
+        assert!(timeout_step(&mut entries, at(62_299), &held).is_empty());
+        assert!(entries[0].self_activated);
+        assert_eq!(timeout_step(&mut entries, at(62_300), &held).as_slice(), &[2]);
+        assert!(!entries[0].self_activated);
+        assert!(!entries[0].clicked);
+        assert!(entries[0].deadline.is_none());
+    }
+
+    #[test]
+    fn stay_until_mouse_key_double_click_resets_post_click_timer() {
+        let mut entries = [corex_style_entry()];
+        let mut held = HeldKeys::default();
+        let btn1 = Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn1));
+
+        pointing_step(&mut entries, 0, at(1000), true, &held);
+        // Click 1
+        action_step(&mut entries, &mut held, press_at(btn1, 1, 2), at(1100));
+        action_step(&mut entries, &mut held, release_at(btn1, 1, 2), at(1150));
+        assert_eq!(entries[0].deadline, Some(at(1400)));
+
+        // Click 2 within 250ms grace window suspends deadline while held
+        action_step(&mut entries, &mut held, press_at(btn1, 1, 2), at(1300));
+        assert!(entries[0].deadline.is_none());
+        assert!(earliest_deadline(&entries, &held).is_none());
+
+        // Release 2 arms fresh 250ms post-click timer from release timestamp
+        action_step(&mut entries, &mut held, release_at(btn1, 1, 2), at(1360));
+        assert_eq!(entries[0].deadline, Some(at(1610)));
+
+        assert!(timeout_step(&mut entries, at(1609), &held).is_empty());
+        assert_eq!(timeout_step(&mut entries, at(1610), &held).as_slice(), &[2]);
+    }
+
+    #[test]
+    fn stay_until_mouse_key_motion_during_post_click_rearms_indefinite_pre_click_hold() {
+        let mut entries = [corex_style_entry()];
+        let mut held = HeldKeys::default();
+        let btn1 = Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn1));
+
+        pointing_step(&mut entries, 0, at(1000), true, &held);
+        action_step(&mut entries, &mut held, press_at(btn1, 1, 2), at(1100));
+        action_step(&mut entries, &mut held, release_at(btn1, 1, 2), at(1150));
+        assert!(entries[0].clicked);
+        assert_eq!(entries[0].deadline, Some(at(1400)));
+
+        // Move ball during the 250ms post-click window -> re-arms indefinite pre-click hold.
+        assert_eq!(
+            pointing_step(&mut entries, 0, at(1250), false, &held),
+            PointingOutcome::Idle
+        );
+        assert!(entries[0].self_activated);
+        assert!(!entries[0].clicked);
+        assert!(entries[0].deadline.is_none());
+        assert!(timeout_step(&mut entries, at(10_000), &held).is_empty());
+    }
+
+    #[test]
+    fn stay_until_mouse_key_non_mouse_key_exits_immediately() {
+        let mut entries = [corex_style_entry()];
+        let mut held = HeldKeys::default();
+
+        pointing_step(&mut entries, 0, at(1000), true, &held);
+        assert!(entries[0].deadline.is_none());
+
+        let released = action_step(
+            &mut entries,
+            &mut held,
+            press_at(Action::Key(KeyCode::Hid(HidKeyCode::A)), 0, 1),
+            at(1500),
+        );
+        assert_eq!(released.as_slice(), &[2]);
+        assert!(!entries[0].self_activated);
+        assert!(!entries[0].clicked);
+        assert!(entries[0].deadline.is_none());
+        assert!(held.is_empty());
+    }
+
+    #[test]
+    fn stay_until_mouse_key_falls_back_to_timeout_when_post_click_timeout_is_none() {
+        let mut e = entry_with_layer(None, 2);
+        e.config.timeout = Duration::from_millis(700);
+        e.config.stay_until_mouse_key = true;
+        e.config.post_click_timeout = None;
+        let mut entries = [e];
+        let mut held = HeldKeys::default();
+        let btn1 = Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn1));
+
+        pointing_step(&mut entries, 0, at(1000), true, &held);
+        assert!(entries[0].deadline.is_none());
+
+        action_step(&mut entries, &mut held, press_at(btn1, 1, 2), at(5000));
+        action_step(&mut entries, &mut held, release_at(btn1, 1, 2), at(5100));
+        assert_eq!(entries[0].deadline, Some(at(5800)));
+        assert_eq!(timeout_step(&mut entries, at(5800), &held).as_slice(), &[2]);
+    }
+
+    #[test]
+    fn hybrid_mode_uses_long_pre_click_timeout_and_short_post_click_timeout() {
+        let mut e = entry_with_layer(None, 2);
+        e.config.timeout = Duration::from_millis(3000);
+        e.config.stay_until_mouse_key = false;
+        e.config.post_click_timeout = Some(Duration::from_millis(250));
+        e.config.reset_timeout_on_key = true;
+        let mut entries = [e];
+        let mut held = HeldKeys::default();
+        let btn1 = Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn1));
+
+        // Initial motion arms long pre-click timeout (3000ms).
+        pointing_step(&mut entries, 0, at(1000), true, &held);
+        assert_eq!(entries[0].deadline, Some(at(4000)));
+
+        // Click + release switches to short post-click timeout (250ms).
+        action_step(&mut entries, &mut held, press_at(btn1, 1, 2), at(1500));
+        assert!(entries[0].deadline.is_none());
+        action_step(&mut entries, &mut held, release_at(btn1, 1, 2), at(1600));
+        assert_eq!(entries[0].deadline, Some(at(1850)));
+
+        // Moving during post-click grace re-arms full pre-click timeout (3000ms).
+        pointing_step(&mut entries, 0, at(1700), false, &held);
+        assert!(!entries[0].clicked);
+        assert_eq!(entries[0].deadline, Some(at(4700)));
+
+        // Never clicking again expires at pre-click timeout (4700ms).
+        assert!(timeout_step(&mut entries, at(4699), &held).is_empty());
+        assert_eq!(timeout_step(&mut entries, at(4700), &held).as_slice(), &[2]);
+    }
+
+    #[test]
+    fn long_drag_keeps_aml_alive_during_motion_and_arms_post_click_timeout_on_release() {
+        let mut entries = [corex_style_entry()];
+        let mut held = HeldKeys::default();
+        let btn1 = Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn1));
+
+        pointing_step(&mut entries, 0, at(1000), true, &held);
+        action_step(&mut entries, &mut held, press_at(btn1, 1, 2), at(1100));
+        assert!(entries[0].clicked);
+        assert!(entries[0].deadline.is_none());
+
+        // Dragging moves cursor for 5 seconds (well past timeout & post_click_timeout):
+        // must keep `clicked == true` and never expire mid-drag.
+        pointing_step(&mut entries, 0, at(2000), false, &held);
+        pointing_step(&mut entries, 0, at(4000), false, &held);
+        assert!(entries[0].clicked, "motion during drag must not clear clicked");
+        assert!(entries[0].deadline.is_none());
+        assert!(earliest_deadline(&entries, &held).is_none());
+        assert!(timeout_step(&mut entries, at(6000), &held).is_empty());
+        assert!(entries[0].self_activated);
+
+        // Release ends drag and arms 250ms post_click_timeout.
+        action_step(&mut entries, &mut held, release_at(btn1, 1, 2), at(6100));
+        assert_eq!(entries[0].deadline, Some(at(6350)));
+        assert_eq!(timeout_step(&mut entries, at(6350), &held).as_slice(), &[2]);
+    }
+
+    #[test]
+    fn legacy_reset_timeout_on_key_protects_long_drag_until_release() {
+        let mut entries = [holding_entry_with_extend(2, 500)];
+        let mut held = HeldKeys::default();
+        let btn1 = Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn1));
+
+        action_step(&mut entries, &mut held, press_at(btn1, 1, 2), at(1200));
+        assert_eq!(entries[0].deadline, Some(at(1700)));
+        // While held, timer is paused so a 3s drag never drops AML.
+        assert!(earliest_deadline(&entries, &held).is_none());
+        assert!(timeout_step(&mut entries, at(4200), &held).is_empty());
+        assert!(entries[0].self_activated);
+
+        // Release extends deadline to now + timeout (4200 + 500 = 4700).
+        action_step(&mut entries, &mut held, release_at(btn1, 1, 2), at(4200));
+        assert_eq!(earliest_deadline(&entries, &held), Some(at(4700)));
+        assert_eq!(timeout_step(&mut entries, at(4700), &held).as_slice(), &[2]);
+    }
+
+    #[test]
+    fn simultaneous_mouse_buttons_wait_for_all_released_before_arming_timeout() {
+        let mut entries = [corex_style_entry()];
+        let mut held = HeldKeys::default();
+        let btn1 = Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn1));
+        let btn2 = Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn2));
+
+        pointing_step(&mut entries, 0, at(1000), true, &held);
+        action_step(&mut entries, &mut held, press_at(btn1, 1, 2), at(1100));
+        action_step(&mut entries, &mut held, press_at(btn2, 1, 4), at(1150));
+
+        // Releasing only btn2 keeps AML paused because btn1 is still held.
+        action_step(&mut entries, &mut held, release_at(btn2, 1, 4), at(1200));
+        assert!(entries[0].deadline.is_none());
+        assert!(timeout_step(&mut entries, at(5000), &held).is_empty());
+
+        // Releasing btn1 arms post_click_timeout.
+        action_step(&mut entries, &mut held, release_at(btn1, 1, 2), at(5100));
+        assert_eq!(entries[0].deadline, Some(at(5350)));
+    }
+
+    #[test]
+    fn prior_idle_time_blocks_activation_after_typing_and_allows_after_window() {
+        let mut entries = [corex_style_entry()];
+        let mut held = HeldKeys::default();
+
+        // Typing 'A' while inactive records `last_typing_key_at`.
+        action_step(
+            &mut entries,
+            &mut held,
+            press_at(Action::Key(KeyCode::Hid(HidKeyCode::A)), 0, 1),
+            at(1000),
+        );
+        assert_eq!(entries[0].last_typing_key_at, Some(at(1000)));
+
+        // Within 200ms window: activation blocked.
+        assert!(!should_handle_pointing(&entries[0], 0, at(1000)));
+        assert!(!should_handle_pointing(&entries[0], 0, at(1199)));
+        // At or after 200ms window: activation allowed.
+        assert!(should_handle_pointing(&entries[0], 0, at(1200)));
+        assert!(should_handle_pointing(&entries[0], 0, at(1500)));
+
+        // Activate AML, then exit via typing 'B' -> starts a fresh cooldown window.
+        pointing_step(&mut entries, 0, at(1500), true, &held);
+        assert!(entries[0].self_activated);
+        let released = action_step(
+            &mut entries,
+            &mut held,
+            press_at(Action::Key(KeyCode::Hid(HidKeyCode::B)), 0, 2),
+            at(1600),
+        );
+        assert_eq!(released.as_slice(), &[2]);
+        assert!(!entries[0].self_activated);
+        assert!(!should_handle_pointing(&entries[0], 0, at(1750)));
+        assert!(should_handle_pointing(&entries[0], 0, at(1800)));
+    }
+
+    #[test]
+    fn prior_idle_time_is_not_triggered_by_exempted_modifiers_mouse_extra_or_unclassifiable_keys() {
+        let mut e = corex_style_entry();
+        e.config.extra_mouse_keys = &[KeyCode::Hid(HidKeyCode::F13)];
+        let mut entries = [e];
+        let mut held = HeldKeys::default();
+
+        for (col, action) in [
+            (0, Action::Key(KeyCode::Hid(HidKeyCode::LShift))),
+            (1, Action::Modifier(ModifierCombination::LCTRL)),
+            (2, Action::OneShotModifier(ModifierCombination::LALT)),
+            (3, Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn1))),
+            (4, Action::Key(KeyCode::Hid(HidKeyCode::F13))),
+            (5, Action::LayerOn(3)),
+            (6, Action::User(0)),
+            (7, Action::TriggerMacro(0)),
+        ] {
+            action_step(&mut entries, &mut held, press_at(action, 0, col), at(1000));
+            assert_eq!(
+                entries[0].last_typing_key_at, None,
+                "{:?} must not update last_typing_key_at",
+                action
+            );
+            assert!(
+                should_handle_pointing(&entries[0], 0, at(1050)),
+                "{:?} must not block AML activation",
+                action
+            );
+            action_step(&mut entries, &mut held, release_at(action, 0, col), at(1020));
+        }
+    }
+
+    #[test]
+    fn keep_on_modifier_exempts_all_modifiers_and_pauses_deadline_while_held() {
+        let all_modifiers = [
+            Action::Key(KeyCode::Hid(HidKeyCode::LCtrl)),
+            Action::Key(KeyCode::Hid(HidKeyCode::LShift)),
+            Action::Key(KeyCode::Hid(HidKeyCode::LAlt)),
+            Action::Key(KeyCode::Hid(HidKeyCode::LGui)),
+            Action::Key(KeyCode::Hid(HidKeyCode::RCtrl)),
+            Action::Key(KeyCode::Hid(HidKeyCode::RShift)),
+            Action::Key(KeyCode::Hid(HidKeyCode::RAlt)),
+            Action::Key(KeyCode::Hid(HidKeyCode::RGui)),
+            Action::Modifier(ModifierCombination::LSHIFT),
+            Action::OneShotModifier(ModifierCombination::LCTRL),
+        ];
+
+        for action in all_modifiers {
+            let mut e = entry_with_layer(None, 2);
+            e.config.timeout = Duration::from_millis(500);
+            e.config.deactivate_on_key = true;
+            e.config.keep_on_modifier = true;
+            let mut entries = [e];
+            let mut held = HeldKeys::default();
+
+            pointing_step(&mut entries, 0, at(1000), true, &held);
+            assert_eq!(entries[0].deadline, Some(at(1500)));
+
+            // Pressing modifier keeps AML active and pauses deadline while held.
+            let released = action_step(&mut entries, &mut held, press_at(action, 2, 0), at(1100));
+            assert!(released.is_empty(), "{:?} must not deactivate AML", action);
+            assert!(entries[0].self_activated);
+            assert!(!entries[0].clicked, "{:?} must not mark clicked", action);
+            assert!(entries[0].deadline.is_none());
+            assert!(timeout_step(&mut entries, at(5000), &held).is_empty());
+
+            // Releasing modifier without clicking restores timeout deadline.
+            action_step(&mut entries, &mut held, release_at(action, 2, 0), at(5100));
+            assert_eq!(entries[0].deadline, Some(at(5600)));
+            assert_eq!(timeout_step(&mut entries, at(5600), &held).as_slice(), &[2]);
+        }
+    }
+
+    #[test]
+    fn keep_on_modifier_exits_on_typing_key_and_key_with_modifier_non_mouse_but_keeps_mouse() {
+        // Shift + Z (separate key presses) exits AML while preserving physically held LShift until released.
+        let mut entries = [corex_style_entry()];
+        let mut held = HeldKeys::default();
+        let lshift = Action::Key(KeyCode::Hid(HidKeyCode::LShift));
+        pointing_step(&mut entries, 0, at(1000), true, &held);
+        action_step(&mut entries, &mut held, press_at(lshift, 2, 0), at(1100));
+        let released = action_step(
+            &mut entries,
+            &mut held,
+            press_at(Action::Key(KeyCode::Hid(HidKeyCode::Z)), 2, 1),
+            at(1150),
+        );
+        assert_eq!(released.as_slice(), &[2]);
+        assert!(!entries[0].self_activated);
+        assert!(!held.is_empty(), "LShift is still physically held");
+        action_step(&mut entries, &mut held, release_at(lshift, 2, 0), at(1200));
+        assert!(held.is_empty());
+
+        // KeyWithModifier(A, LSHIFT) exits AML.
+        let mut entries = [corex_style_entry()];
+        let mut held = HeldKeys::default();
+        pointing_step(&mut entries, 0, at(2000), true, &held);
+        let released = action_step(
+            &mut entries,
+            &mut held,
+            press_at(Action::KeyWithModifier(HidKeyCode::A, ModifierCombination::LSHIFT), 0, 1),
+            at(2100),
+        );
+        assert_eq!(released.as_slice(), &[2]);
+        assert!(!entries[0].self_activated);
+
+        // KeyWithModifier(MouseBtn1, LSHIFT) keeps AML, marks clicked, and arms post_click_timeout on release.
+        let mut entries = [corex_style_entry()];
+        let mut held = HeldKeys::default();
+        let shift_click = Action::KeyWithModifier(HidKeyCode::MouseBtn1, ModifierCombination::LSHIFT);
+        pointing_step(&mut entries, 0, at(3000), true, &held);
+        assert!(action_step(&mut entries, &mut held, press_at(shift_click, 1, 2), at(3100)).is_empty());
+        assert!(entries[0].self_activated);
+        assert!(entries[0].clicked);
+        assert!(entries[0].deadline.is_none());
+        action_step(&mut entries, &mut held, release_at(shift_click, 1, 2), at(3150));
+        assert_eq!(entries[0].deadline, Some(at(3400)));
+    }
+
+    #[test]
+    fn keep_on_modifier_multi_ctrl_click_stays_alive_until_ctrl_released() {
+        let mut entries = [corex_style_entry()];
+        let mut held = HeldKeys::default();
+        let lctrl = Action::Modifier(ModifierCombination::LCTRL);
+        let btn1 = Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn1));
+
+        pointing_step(&mut entries, 0, at(1000), true, &held);
+        // Hold LCtrl
+        action_step(&mut entries, &mut held, press_at(lctrl, 3, 0), at(1100));
+        // Click 1 + release while LCtrl still held
+        action_step(&mut entries, &mut held, press_at(btn1, 1, 2), at(1200));
+        action_step(&mut entries, &mut held, release_at(btn1, 1, 2), at(1250));
+        assert!(entries[0].self_activated);
+        assert!(entries[0].clicked);
+        assert!(entries[0].deadline.is_none());
+        assert!(earliest_deadline(&entries, &held).is_none());
+
+        // Move ball to second item and wait 2 seconds while still holding LCtrl
+        pointing_step(&mut entries, 0, at(2000), false, &held);
+        assert!(timeout_step(&mut entries, at(3500), &held).is_empty());
+        assert!(entries[0].self_activated);
+
+        // Click 2 + release while LCtrl still held
+        action_step(&mut entries, &mut held, press_at(btn1, 1, 2), at(3600));
+        action_step(&mut entries, &mut held, release_at(btn1, 1, 2), at(3650));
+        assert!(entries[0].deadline.is_none());
+
+        // Release LCtrl -> now arms 250ms post_click_timeout and exits cleanly.
+        action_step(&mut entries, &mut held, release_at(lctrl, 3, 0), at(3800));
+        assert!(held.is_empty());
+        assert_eq!(entries[0].deadline, Some(at(4050)));
+        assert_eq!(timeout_step(&mut entries, at(4050), &held).as_slice(), &[2]);
+    }
+
+    #[test]
+    fn keep_on_modifier_held_before_initial_motion_stays_alive_through_click() {
+        let mut entries = [corex_style_entry()];
+        let mut held = HeldKeys::default();
+        let lshift = Action::Key(KeyCode::Hid(HidKeyCode::LShift));
+        let btn1 = Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn1));
+
+        // Press LShift BEFORE moving trackball.
+        action_step(&mut entries, &mut held, press_at(lshift, 2, 0), at(1000));
+        assert!(should_handle_pointing(&entries[0], 0, at(1050)));
+        pointing_step(&mut entries, 0, at(1050), true, &held);
+        assert!(entries[0].self_activated);
+        assert!(entries[0].deadline.is_none());
+
+        // Click & release while still holding LShift -> stays alive.
+        action_step(&mut entries, &mut held, press_at(btn1, 1, 2), at(1100));
+        action_step(&mut entries, &mut held, release_at(btn1, 1, 2), at(1150));
+        assert!(entries[0].deadline.is_none());
+
+        // Release LShift -> arms 250ms post_click_timeout.
+        action_step(&mut entries, &mut held, release_at(lshift, 2, 0), at(1500));
+        assert_eq!(entries[0].deadline, Some(at(1750)));
+    }
+
+    #[test]
+    fn ignore_higher_layer_skips_motion_only_when_top_layer_exceeds_target() {
+        let mut e = corex_style_entry(); // target_layer = 2, ignore_higher_layer = true
+        assert!(should_handle_pointing(&e, 0, at(1000)));
+        assert!(should_handle_pointing(&e, 1, at(1000)));
+        assert!(should_handle_pointing(&e, 2, at(1000)));
+        assert!(!should_handle_pointing(&e, 3, at(1000)));
+        assert!(!should_handle_pointing(&e, 6, at(1000)));
+
+        // Also blocks motion when already active (e.g. scrolling on Layer 3 during
+        // post-click grace window must not cancel post_click_timeout or re-arm AML).
+        e.self_activated = true;
+        e.clicked = true;
+        e.deadline = Some(at(1250));
+        assert!(!should_handle_pointing(&e, 3, at(1100)));
+        assert!(should_handle_pointing(&e, 2, at(1100)));
+
+        // Meanwhile prior_idle_time applies only to initial activation, not active entries.
+        e.last_typing_key_at = Some(at(1050));
+        assert!(should_handle_pointing(&e, 2, at(1100)));
+        e.self_activated = false;
+        assert!(!should_handle_pointing(&e, 2, at(1100)));
+
+        // When disabled, higher layers do not block motion.
+        e.config.ignore_higher_layer = false;
+        e.last_typing_key_at = None;
+        assert!(should_handle_pointing(&e, 3, at(1000)));
+        assert!(should_handle_pointing(&e, 6, at(1000)));
+    }
+
+    #[test]
+    fn pre_motion_mouse_hold_arms_post_click_timeout_on_release() {
+        // CoreX Layer 0 MouseBtn3 pressed before cursor moves (stay_until_mouse_key mode).
+        let mut entries = [corex_style_entry()];
+        let mut held = HeldKeys::default();
+        let btn3 = Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn3));
+
+        action_step(&mut entries, &mut held, press_at(btn3, 0, 5), at(1000));
+        assert!(!entries[0].self_activated);
+
+        // Moving ball while holding MouseBtn3 activates AML with clicked = true and deadline suspended.
+        pointing_step(&mut entries, 0, at(1100), true, &held);
+        assert!(entries[0].self_activated);
+        assert!(entries[0].clicked);
+        assert!(entries[0].deadline.is_none());
+
+        // Continued drag motion preserves clicked = true and suspended deadline.
+        pointing_step(&mut entries, 0, at(2000), false, &held);
+        assert!(entries[0].clicked);
+        assert!(entries[0].deadline.is_none());
+
+        // Releasing MouseBtn3 arms post_click_timeout (250ms) and exits cleanly.
+        action_step(&mut entries, &mut held, release_at(btn3, 0, 5), at(2500));
+        assert!(held.is_empty());
+        assert_eq!(entries[0].deadline, Some(at(2750)));
+        assert_eq!(timeout_step(&mut entries, at(2750), &held).as_slice(), &[2]);
+
+        // Hybrid mode (stay_until_mouse_key = false, long timeout = 3000ms, short post_click_timeout = 250ms):
+        // pre-motion mouse hold + drag + release must also arm short post_click_timeout (not full 3000ms).
+        let mut hybrid = entry_with_layer(None, 2);
+        hybrid.config.timeout = Duration::from_millis(3000);
+        hybrid.config.post_click_timeout = Some(Duration::from_millis(250));
+        hybrid.config.reset_timeout_on_key = true;
+        let mut entries = [hybrid];
+        let mut held = HeldKeys::default();
+
+        action_step(&mut entries, &mut held, press_at(btn3, 0, 5), at(3000));
+        pointing_step(&mut entries, 0, at(3100), true, &held);
+        assert!(entries[0].clicked);
+        assert!(entries[0].deadline.is_none());
+        action_step(&mut entries, &mut held, release_at(btn3, 0, 5), at(4000));
+        assert_eq!(entries[0].deadline, Some(at(4250)));
+        assert_eq!(timeout_step(&mut entries, at(4250), &held).as_slice(), &[2]);
+    }
+
+    #[test]
+    fn held_modifier_survives_aml_deactivation_for_subsequent_ctrl_click() {
+        let mut entries = [corex_style_entry()];
+        let mut held = HeldKeys::default();
+        let lctrl = Action::Key(KeyCode::Hid(HidKeyCode::LCtrl));
+        let key_c = Action::Key(KeyCode::Hid(HidKeyCode::C));
+        let btn1 = Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn1));
+
+        // Activate AML, hold LCtrl, press C (Ctrl+C exits AML while LCtrl remains physically held).
+        pointing_step(&mut entries, 0, at(1000), true, &held);
+        action_step(&mut entries, &mut held, press_at(lctrl, 3, 0), at(1050));
+        let released = action_step(&mut entries, &mut held, press_at(key_c, 2, 3), at(1100));
+        assert_eq!(released.as_slice(), &[2]);
+        assert!(!entries[0].self_activated);
+        action_step(&mut entries, &mut held, release_at(key_c, 2, 3), at(1130));
+        assert!(!held.is_empty(), "LCtrl is still physically held");
+
+        // Wait past prior_idle_time (200ms) while keeping LCtrl held, then move ball and Ctrl+Click.
+        assert!(should_handle_pointing(&entries[0], 0, at(1400)));
+        pointing_step(&mut entries, 0, at(1400), true, &held);
+        assert!(entries[0].self_activated);
+        assert!(entries[0].deadline.is_none());
+
+        action_step(&mut entries, &mut held, press_at(btn1, 1, 2), at(1500));
+        action_step(&mut entries, &mut held, release_at(btn1, 1, 2), at(1550));
+        // LCtrl is still held -> AML must stay alive rather than exiting after 250ms.
+        assert!(entries[0].deadline.is_none());
+        assert!(timeout_step(&mut entries, at(3000), &held).is_empty());
+
+        // Releasing LCtrl finally arms 250ms post_click_timeout.
+        action_step(&mut entries, &mut held, release_at(lctrl, 3, 0), at(3100));
+        assert!(held.is_empty());
+        assert_eq!(entries[0].deadline, Some(at(3350)));
+        assert_eq!(timeout_step(&mut entries, at(3350), &held).as_slice(), &[2]);
+    }
+
+    #[test]
+    fn keep_on_modifier_alone_enables_action_event_subscription() {
+        use crate::config::{BehaviorConfig, PositionalConfig};
+        use crate::keymap::KeymapData;
+        use rmk_types::action::KeyAction;
+
+        let mut behavior = BehaviorConfig::default();
+        behavior
+            .auto_mouse_layer
+            .push(AutoMouseLayerConfig::new(None, 2, Duration::from_millis(500), 1).with_keep_on_modifier())
+            .unwrap();
+        let mut data: KeymapData<1, 1, 4> = KeymapData::new([[[KeyAction::No]]; 4]);
+        let positional = PositionalConfig::default();
+        let keymap = embassy_futures::block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        let runner = AutoMouseLayerRunner::new(&keymap);
+        assert!(runner.any_action_event_configured);
+
+        // By contrast, ignore_higher_layer alone does not require ActionEvent.
+        let mut behavior_ignore = BehaviorConfig::default();
+        behavior_ignore
+            .auto_mouse_layer
+            .push(AutoMouseLayerConfig::new(None, 2, Duration::from_millis(500), 1).with_ignore_higher_layer())
+            .unwrap();
+        let mut data_ignore: KeymapData<1, 1, 4> = KeymapData::new([[[KeyAction::No]]; 4]);
+        let keymap_ignore = embassy_futures::block_on(KeyMap::new(&mut data_ignore, &mut behavior_ignore, &positional));
+        let runner_ignore = AutoMouseLayerRunner::new(&keymap_ignore);
+        assert!(!runner_ignore.any_action_event_configured);
     }
 }

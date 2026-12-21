@@ -122,6 +122,11 @@ timeout = "700ms"
 threshold = 1
 deactivate_on_key = true
 reset_timeout_on_key = true
+stay_until_mouse_key = true
+post_click_timeout = "250ms"
+prior_idle_time = "200ms"
+keep_on_modifier = true
+ignore_higher_layer = true
 
 # Explicit space for the manually registered sensor and pointing processors.
 [event.layer_change]

@@ -1601,8 +1601,9 @@ impl<'a> Keyboard<'a> {
 
         // Pre-check
         if event.pressed {
-            // Record last press time, only for the simple key
-            if key.is_simple_key() {
+            // Record last press time, only for simple non-mouse keys
+            // (mouse clicks must not reset flow-tap / combo prior-idle windows, e.g. Shift+Click)
+            if key.is_simple_key() && !key.is_mouse_key() {
                 self.last_press_time = Instant::now();
             }
 

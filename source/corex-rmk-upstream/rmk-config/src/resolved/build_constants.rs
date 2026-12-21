@@ -263,12 +263,10 @@ impl crate::KeyboardTomlConfig {
                     auto_mouse_layer_max_num
                 ));
             }
-            let uses_action_event = entries
-                .iter()
-                .any(|e| e.deactivate_on_key == Some(true) || e.reset_timeout_on_key == Some(true));
+            let uses_action_event = entries.iter().any(crate::AutoMouseLayerConfig::requires_action_event);
             if uses_action_event && events.iter().any(|e| e.name == "action" && e.subs == 0) {
                 return Err(
-                    "[[behavior.auto_mouse_layer]].deactivate_on_key / reset_timeout_on_key require [event.action] subs to be at least 1".to_string(),
+                    "[[behavior.auto_mouse_layer]] action-driven options (deactivate_on_key / reset_timeout_on_key / stay_until_mouse_key / post_click_timeout / prior_idle_time / keep_on_modifier) require [event.action] subs to be at least 1".to_string(),
                 );
             }
         }
@@ -694,6 +692,56 @@ mod tests {
     #[test]
     fn deactivate_on_key_with_action_subs_set_is_accepted() {
         let toml = "[event.action]\nchannel_size = 16\npubs = 1\nsubs = 1\n\n[[behavior.auto_mouse_layer]]\ntarget_layer = 1\ndeactivate_on_key = true\n";
+        assert!(parse(toml).build_constants(&[]).is_ok());
+    }
+
+    #[test]
+    fn extended_aml_action_options_without_action_subs_are_rejected() {
+        for option in [
+            "stay_until_mouse_key = true",
+            "post_click_timeout = \"250ms\"",
+            "prior_idle_time = \"200ms\"",
+            "keep_on_modifier = true",
+        ] {
+            let toml = format!("[[behavior.auto_mouse_layer]]\ntarget_layer = 1\n{option}\n");
+            let err = match parse(&toml).build_constants(&[]) {
+                Ok(_) => panic!("expected action subs validation failure for {option}"),
+                Err(err) => err,
+            };
+            assert!(err.contains("[event.action]"), "unexpected error: {err}");
+        }
+    }
+
+    #[test]
+    fn extended_aml_options_with_action_subs_are_accepted() {
+        let toml = "\
+[event.action]
+channel_size = 16
+pubs = 1
+subs = 1
+
+[[behavior.auto_mouse_layer]]
+target_layer = 2
+timeout = \"700ms\"
+threshold = 1
+deactivate_on_key = true
+reset_timeout_on_key = true
+stay_until_mouse_key = true
+post_click_timeout = \"250ms\"
+prior_idle_time = \"200ms\"
+keep_on_modifier = true
+ignore_higher_layer = true
+";
+        assert!(parse(toml).build_constants(&[]).is_ok());
+    }
+
+    #[test]
+    fn ignore_higher_layer_alone_does_not_require_action_subs() {
+        let toml = "\
+[[behavior.auto_mouse_layer]]
+target_layer = 2
+ignore_higher_layer = true
+";
         assert!(parse(toml).build_constants(&[]).is_ok());
     }
 

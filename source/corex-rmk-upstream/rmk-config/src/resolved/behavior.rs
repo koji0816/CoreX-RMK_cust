@@ -20,6 +20,11 @@ pub struct AutoMouseLayer {
     pub deactivate_on_key: bool,
     pub extra_mouse_keys: Vec<String>,
     pub reset_timeout_on_key: bool,
+    pub stay_until_mouse_key: bool,
+    pub post_click_timeout_ms: Option<u64>,
+    pub prior_idle_time_ms: Option<u64>,
+    pub keep_on_modifier: bool,
+    pub ignore_higher_layer: bool,
 }
 
 /// Default idle timeout (in milliseconds) for [`AutoMouseLayer`] when not specified in `keyboard.toml`.
@@ -252,6 +257,11 @@ impl crate::KeyboardTomlConfig {
                 deactivate_on_key: a.deactivate_on_key.unwrap_or(false),
                 extra_mouse_keys: a.extra_mouse_keys.unwrap_or_default(),
                 reset_timeout_on_key: a.reset_timeout_on_key.unwrap_or(false),
+                stay_until_mouse_key: a.stay_until_mouse_key.unwrap_or(false),
+                post_click_timeout_ms: a.post_click_timeout.map(|t| t.0),
+                prior_idle_time_ms: a.prior_idle_time.map(|t| t.0),
+                keep_on_modifier: a.keep_on_modifier.unwrap_or(false),
+                ignore_higher_layer: a.ignore_higher_layer.unwrap_or(false),
             })
             .collect();
 
@@ -384,5 +394,148 @@ hold_timeout = "300ms"
             Err(e) => e,
         };
         assert!(err.contains("morse_profile_max_num"), "unexpected error: {err}");
+    }
+
+    fn parse_with_auto_calc(toml: &str) -> KeyboardTomlConfig {
+        let mut config: KeyboardTomlConfig = toml::from_str(toml).expect("Failed to parse keyboard config");
+        config.auto_calculate_parameters();
+        config
+    }
+
+    #[test]
+    fn auto_mouse_layer_extended_fields_default_to_legacy_behavior() {
+        let toml = r#"
+[layout]
+rows = 1
+cols = 1
+map = "(0,0)"
+
+[keymap]
+layers = 3
+
+[[keymap.layer]]
+keys = "A"
+
+[[behavior.auto_mouse_layer]]
+target_layer = 2
+"#;
+        let behavior = parse_with_auto_calc(toml).behavior().unwrap();
+        assert_eq!(behavior.auto_mouse_layer.len(), 1);
+        let aml = &behavior.auto_mouse_layer[0];
+        assert_eq!(aml.target_layer, 2);
+        assert!(!aml.stay_until_mouse_key);
+        assert_eq!(aml.post_click_timeout_ms, None);
+        assert_eq!(aml.prior_idle_time_ms, None);
+        assert!(!aml.keep_on_modifier);
+        assert!(!aml.ignore_higher_layer);
+    }
+
+    #[test]
+    fn auto_mouse_layer_extended_fields_resolve_correctly() {
+        let toml = r#"
+[layout]
+rows = 1
+cols = 1
+map = "(0,0)"
+
+[keymap]
+layers = 4
+
+[[keymap.layer]]
+keys = "A"
+
+[event.action]
+channel_size = 16
+pubs = 1
+subs = 1
+
+[[behavior.auto_mouse_layer]]
+target_layer = 2
+timeout = "700ms"
+threshold = 1
+deactivate_on_key = true
+reset_timeout_on_key = true
+stay_until_mouse_key = true
+post_click_timeout = "250ms"
+prior_idle_time = "200ms"
+keep_on_modifier = true
+ignore_higher_layer = true
+"#;
+        let behavior = parse_with_auto_calc(toml).behavior().unwrap();
+        let aml = &behavior.auto_mouse_layer[0];
+        assert!(aml.stay_until_mouse_key);
+        assert_eq!(aml.post_click_timeout_ms, Some(250));
+        assert_eq!(aml.prior_idle_time_ms, Some(200));
+        assert!(aml.keep_on_modifier);
+        assert!(aml.ignore_higher_layer);
+    }
+
+    #[test]
+    fn auto_mouse_layer_rejects_invalid_post_click_timeout_and_prior_idle_time() {
+        let base = r#"
+[layout]
+rows = 1
+cols = 1
+map = "(0,0)"
+
+[keymap]
+layers = 3
+
+[[keymap.layer]]
+keys = "A"
+
+[event.action]
+channel_size = 16
+pubs = 1
+subs = 1
+
+[[behavior.auto_mouse_layer]]
+target_layer = 2
+"#;
+        for (extra, needle) in [
+            ("post_click_timeout = \"0ms\"\n", "post_click_timeout"),
+            ("post_click_timeout = \"5000000000ms\"\n", "post_click_timeout"),
+            ("prior_idle_time = \"0ms\"\n", "prior_idle_time"),
+            ("prior_idle_time = \"5000000000ms\"\n", "prior_idle_time"),
+        ] {
+            let full = format!("{base}{extra}");
+            let err = match parse_with_auto_calc(&full).behavior() {
+                Ok(_) => panic!("expected validation error for {extra}"),
+                Err(e) => e,
+            };
+            assert!(err.contains(needle), "expected {needle} in error: {err}");
+        }
+    }
+
+    #[test]
+    fn auto_mouse_layer_behavior_validation_checks_action_subs_for_new_fields() {
+        let base = r#"
+[layout]
+rows = 1
+cols = 1
+map = "(0,0)"
+
+[keymap]
+layers = 3
+
+[[keymap.layer]]
+keys = "A"
+
+[[behavior.auto_mouse_layer]]
+target_layer = 2
+"#;
+        for extra in [
+            "stay_until_mouse_key = true\n",
+            "post_click_timeout = \"250ms\"\n",
+            "prior_idle_time = \"200ms\"\n",
+            "keep_on_modifier = true\n",
+        ] {
+            let full = format!("{base}{extra}");
+            let err = match parse_with_auto_calc(&full).behavior() {
+                Ok(_) => panic!("expected [event.action] validation error for {extra}"),
+                Err(e) => e,
+            };
+            assert!(err.contains("[event.action]"), "unexpected error: {err}");
+        }
     }
 }

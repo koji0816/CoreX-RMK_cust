@@ -110,6 +110,31 @@ class DefaultKeymapTests(unittest.TestCase):
         self.assertEqual([layer[3][6] for layer in self.layers],
                          ['KC_SPACE', 'KC_NO', 'KC_TRNS', 'KC_TRNS', 'KC_NO', 'KC_NO', 'KC_NO'] + ['KC_TRNS'] * 3)
 
+    def test_all_board_configs_share_extended_auto_mouse_layer_settings(self):
+        expected_aml = {
+            'target_layer': 2,
+            'timeout': '700ms',
+            'threshold': 1,
+            'deactivate_on_key': True,
+            'reset_timeout_on_key': True,
+            'stay_until_mouse_key': True,
+            'post_click_timeout': '250ms',
+            'prior_idle_time': '200ms',
+            'keep_on_modifier': True,
+            'ignore_higher_layer': True,
+        }
+        right_configs = sorted((ROOT / 'source/corex-rmk-pair/right').glob('keyboard*.toml'))
+        left_configs = sorted((ROOT / 'source/corex-rmk-pair/left').glob('keyboard*.toml'))
+        self.assertEqual(len(right_configs), 5)
+        self.assertEqual(len(left_configs), 3)
+        for path in right_configs + left_configs:
+            with self.subTest(config=str(path.relative_to(ROOT))):
+                cfg = tomllib.loads(path.read_text())
+                entries = cfg['behavior']['auto_mouse_layer']
+                self.assertEqual(len(entries), 1)
+                self.assertEqual(entries[0], expected_aml)
+                self.assertGreaterEqual(cfg['event']['action']['subs'], 1)
+
     def test_bluetooth_uses_left_column_and_no_accidental_peer_reset(self):
         for index in (4, 5):
             actions = {(r, c): code for r, row in enumerate(self.layers[index])

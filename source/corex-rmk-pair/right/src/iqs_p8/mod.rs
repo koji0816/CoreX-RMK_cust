@@ -25,7 +25,8 @@ mod trackpad {
     pub fn queue_direction(down:bool){send(link::KEY,i16::from(down))}
     fn send(id:u8,value:i16){
         use rmk::event::{Axis, AxisEvent, AxisValType, PointingEvent, publish_event};
-        let axis=|axis,value|AxisEvent{axis,value,typ:AxisValType::Rel};
+        // Non-cursor TAP/KEY messages use Abs so AML ignores them while BLE wake and left_modules still handle them.
+        let axis=|axis,value|AxisEvent{axis,value,typ:AxisValType::Abs};
         publish_event(PointingEvent{device_id:id,axes:[axis(Axis::X,value),axis(Axis::Y,0),axis(Axis::Z,0)]});
     }
 }
@@ -460,27 +461,33 @@ impl<'a> IqsP8<'a> {
                 log::warn!("IQS_SCROLL fingers={} out={:?} flags={:04x}",s.fingers,s.out,s.flags);
             }
             self.moves += 1;
+            #[cfg(feature="iqs-p8-port1-paw")]
+            let scroll = self.settings.mode==settings::Mode::Scroll || self.two_scroll.active();
+            #[cfg(not(feature="iqs-p8-port1-paw"))]
+            let scroll = false;
             #[cfg(feature="raytac-l-rev1")]
-            let id=if self.settings.mode==settings::Mode::Scroll || self.two_scroll.active() {
+            let id=if scroll {
                 rmk::split::modules::SCROLL
             } else {rmk::split::modules::CURSOR};
             #[cfg(not(feature="raytac-l-rev1"))]
             let id=DEVICE_ID;
+            // Scroll output uses Abs so AML ignores scroll events while PointingProcessor and BLE wake still handle them.
+            let typ = if scroll { AxisValType::Abs } else { AxisValType::Rel };
             let event = PointingEvent {
                 device_id: id,
                 axes: [
                     AxisEvent {
-                        typ: AxisValType::Rel,
+                        typ,
                         axis: Axis::X,
                         value: s.out[0],
                     },
                     AxisEvent {
-                        typ: AxisValType::Rel,
+                        typ,
                         axis: Axis::Y,
                         value: s.out[1],
                     },
                     AxisEvent {
-                        typ: AxisValType::Rel,
+                        typ,
                         axis: Axis::Z,
                         value: 0,
                     },

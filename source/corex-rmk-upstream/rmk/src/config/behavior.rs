@@ -62,6 +62,25 @@ pub struct AutoMouseLayerConfig {
     pub extra_mouse_keys: &'static [KeyCode],
     /// When `true`, key presses that do NOT deactivate [`Self::target_layer`] extend the timeout deadline.
     pub reset_timeout_on_key: bool,
+    /// When `true`, initial cursor motion activates [`Self::target_layer`] without a pre-click timeout;
+    /// the layer stays active until a mouse key is used, a non-mouse key deactivates it,
+    /// the layer is turned off externally, or auto mouse layer is disabled.
+    pub stay_until_mouse_key: bool,
+    /// Duration to keep [`Self::target_layer`] active after mouse key (and any held exempted
+    /// modifier) release, e.g. 250ms grace period for double-click. When [`Self::stay_until_mouse_key`]
+    /// is `true` and this is `None`, [`Self::timeout`] is used after mouse key release.
+    pub post_click_timeout: Option<Duration>,
+    /// Minimum idle duration after a typing (non-mouse, non-exempted-modifier) key press before
+    /// cursor motion can initially activate [`Self::target_layer`] (ZMK `require-prior-idle-ms`).
+    pub prior_idle_time: Option<Duration>,
+    /// When `true`, all 8 HID modifiers (`HidKeyCode::is_modifier()`), `Action::Modifier(_)`,
+    /// and `Action::OneShotModifier(_)` do not deactivate [`Self::target_layer`] and keep it alive
+    /// while held (e.g. for Shift+Click or Ctrl+Click).
+    pub keep_on_modifier: bool,
+    /// When `true`, ignore cursor motion whenever the highest currently active layer is above
+    /// [`Self::target_layer`] (e.g. a momentary scroll layer stacked above the mouse layer),
+    /// preventing it from arming AML underneath or cancelling an active post-click timeout.
+    pub ignore_higher_layer: bool,
 }
 
 impl Default for AutoMouseLayerConfig {
@@ -74,6 +93,11 @@ impl Default for AutoMouseLayerConfig {
             deactivate_on_key: false,
             extra_mouse_keys: &[],
             reset_timeout_on_key: false,
+            stay_until_mouse_key: false,
+            post_click_timeout: None,
+            prior_idle_time: None,
+            keep_on_modifier: false,
+            ignore_higher_layer: false,
         }
     }
 }
@@ -104,6 +128,44 @@ impl AutoMouseLayerConfig {
     /// Enable [`Self::reset_timeout_on_key`].
     pub fn with_reset_timeout_on_key(mut self) -> Self {
         self.reset_timeout_on_key = true;
+        self
+    }
+
+    /// Enable [`Self::stay_until_mouse_key`].
+    pub fn with_stay_until_mouse_key(mut self) -> Self {
+        self.stay_until_mouse_key = true;
+        self
+    }
+
+    /// Set [`Self::post_click_timeout`] (must be at least 1ms).
+    pub fn with_post_click_timeout(mut self, timeout: Duration) -> Self {
+        assert!(
+            timeout >= Duration::from_millis(1),
+            "AutoMouseLayerConfig::with_post_click_timeout: timeout must be at least 1ms"
+        );
+        self.post_click_timeout = Some(timeout);
+        self
+    }
+
+    /// Set [`Self::prior_idle_time`] (must be at least 1ms).
+    pub fn with_prior_idle_time(mut self, idle: Duration) -> Self {
+        assert!(
+            idle >= Duration::from_millis(1),
+            "AutoMouseLayerConfig::with_prior_idle_time: prior_idle_time must be at least 1ms"
+        );
+        self.prior_idle_time = Some(idle);
+        self
+    }
+
+    /// Enable [`Self::keep_on_modifier`].
+    pub fn with_keep_on_modifier(mut self) -> Self {
+        self.keep_on_modifier = true;
+        self
+    }
+
+    /// Enable [`Self::ignore_higher_layer`].
+    pub fn with_ignore_higher_layer(mut self) -> Self {
+        self.ignore_higher_layer = true;
         self
     }
 }

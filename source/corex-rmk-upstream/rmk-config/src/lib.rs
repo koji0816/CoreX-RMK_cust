@@ -893,6 +893,32 @@ pub(crate) struct AutoMouseLayerConfig {
     /// When `true`, key presses that do NOT deactivate `target_layer` extend the timeout deadline
     /// (i.e. reset it to now + `timeout`) at the moment the key's action resolves.
     pub reset_timeout_on_key: Option<bool>,
+    /// When `true`, initial cursor motion activates `target_layer` without a pre-click timeout,
+    /// staying active until a mouse key is used, a non-mouse key deactivates it, or the layer
+    /// is turned off externally.
+    pub stay_until_mouse_key: Option<bool>,
+    /// Duration to stay in `target_layer` after mouse key release (e.g. `"250ms"` for double-click).
+    /// When `stay_until_mouse_key` is `true` and this is omitted, `timeout` is used after release.
+    pub post_click_timeout: Option<DurationMillis>,
+    /// Minimum idle time after a typing key press before cursor motion can initially activate
+    /// `target_layer` (e.g. `"200ms"`, equivalent to ZMK `require-prior-idle-ms`).
+    pub prior_idle_time: Option<DurationMillis>,
+    /// When `true`, all 8 HID modifiers (`LCtrl`..`RGui`), modifier-only actions, and one-shot
+    /// modifiers do not deactivate `target_layer` and keep it alive while held.
+    pub keep_on_modifier: Option<bool>,
+    /// When `true`, ignore cursor motion whenever the highest active layer is above `target_layer`.
+    pub ignore_higher_layer: Option<bool>,
+}
+
+impl AutoMouseLayerConfig {
+    pub(crate) fn requires_action_event(&self) -> bool {
+        self.deactivate_on_key == Some(true)
+            || self.reset_timeout_on_key == Some(true)
+            || self.stay_until_mouse_key == Some(true)
+            || self.post_click_timeout.is_some()
+            || self.prior_idle_time.is_some()
+            || self.keep_on_modifier == Some(true)
+    }
 }
 
 /// Per Key configurations profiles for morse, tap-hold, etc.

@@ -24,13 +24,13 @@
 
 ## 左もCoreX Rev1.0
 
-**v0.11.17（実機確認前）** を左右に書き込みます。左右で異なるモジュールを使う場合は、列ごとに該当する行を選んでください。左がCornix純正の場合は[上の表](#stock)を使います。
+**v0.11.18（実機確認前）** を左右に書き込みます。左右で異なるモジュールを使う場合は、列ごとに該当する行を選んでください。左がCornix純正の場合は[上の表](#stock)を使います。
 
 | モジュール | 左用 Rev1.0 | 右用 Rev1.1 |
 | --- | --- | --- |
-| トラックボール／はんだ付けエンコーダー | [左用 UF2](https://raw.githubusercontent.com/yuchamichami/CoreX-RMK/main/firmware/rev1.0/corex-pair/CoreX-Left-rev1.0-v0.11.17-trackball.uf2) | [右用 UF2](https://raw.githubusercontent.com/yuchamichami/CoreX-RMK/main/firmware/rev1.1/corex-pair/CoreX-Right-rev1.1-v0.11.17-trackball.uf2) |
-| FPCエンコーダー | [左用 UF2](https://raw.githubusercontent.com/yuchamichami/CoreX-RMK/main/firmware/rev1.0/corex-pair/CoreX-Left-rev1.0-v0.11.17-encoder.uf2) | [右用 UF2](https://raw.githubusercontent.com/yuchamichami/CoreX-RMK/main/firmware/rev1.1/corex-pair/CoreX-Right-rev1.1-v0.11.17-encoder.uf2) |
-| トラックパッド | [左用 UF2](https://raw.githubusercontent.com/yuchamichami/CoreX-RMK/main/firmware/rev1.0/corex-pair/CoreX-Left-rev1.0-v0.11.17-trackpad.uf2) | [右用 UF2](https://raw.githubusercontent.com/yuchamichami/CoreX-RMK/main/firmware/rev1.1/corex-pair/CoreX-Right-rev1.1-v0.11.17-trackpad.uf2) |
+| トラックボール／はんだ付けエンコーダー | [左用 UF2](https://raw.githubusercontent.com/yuchamichami/CoreX-RMK/main/firmware/rev1.0/corex-pair/CoreX-Left-rev1.0-v0.11.18-trackball.uf2) | [右用 UF2](https://raw.githubusercontent.com/yuchamichami/CoreX-RMK/main/firmware/rev1.1/corex-pair/CoreX-Right-rev1.1-v0.11.18-trackball.uf2) |
+| FPCエンコーダー | [左用 UF2](https://raw.githubusercontent.com/yuchamichami/CoreX-RMK/main/firmware/rev1.0/corex-pair/CoreX-Left-rev1.0-v0.11.18-encoder.uf2) | [右用 UF2](https://raw.githubusercontent.com/yuchamichami/CoreX-RMK/main/firmware/rev1.1/corex-pair/CoreX-Right-rev1.1-v0.11.18-encoder.uf2) |
+| トラックパッド | [左用 UF2](https://raw.githubusercontent.com/yuchamichami/CoreX-RMK/main/firmware/rev1.0/corex-pair/CoreX-Left-rev1.0-v0.11.18-trackpad.uf2) | [右用 UF2](https://raw.githubusercontent.com/yuchamichami/CoreX-RMK/main/firmware/rev1.1/corex-pair/CoreX-Right-rev1.1-v0.11.18-trackpad.uf2) |
 
 左のトラックパッドは、1本指でカーソル移動、タップでクリック、2本指でスクロールが初期設定です。左右を接続してから、右側をUSBでつないで [CoreX Studio](https://corex-studio.pages.dev/) を開いてください。
 

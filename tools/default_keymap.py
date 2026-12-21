@@ -9,10 +9,10 @@ import re
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-REFERENCE = ROOT / 'keymaps/reference/cornix-default-keymap.vil'
+REFERENCE = ROOT / 'firmware/keymaps/reference/cornix-default-keymap.vil'
 REFERENCE_SHA = 'f85dd13d58398ea53e29f3fbab88d07b1f86ba09982e7eaac5d36eb314a327ab'
 CONFIG = ROOT / 'source/corex-rmk-pair/right/keyboard.toml'
-PRESET = ROOT / 'keymaps/CoreX-Cornix-default.vil'
+PRESET = ROOT / 'firmware/keymaps/CoreX-Cornix-default.vil'
 # Keep existing mouse/scroll/BLE layer numbers valid for previously saved layouts.
 LAYERS = {0: 0, 1: 1, 2: 5, 3: 4, 4: 6}
 NAMES = ['Cornix base', 'Cornix numbers', 'Mouse', 'Scroll', 'Bluetooth',

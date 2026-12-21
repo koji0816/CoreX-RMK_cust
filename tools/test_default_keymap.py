@@ -65,7 +65,7 @@ class DefaultKeymapTests(unittest.TestCase):
     def setUpClass(cls):
         cls.config = tomllib.loads(
             (ROOT / 'source/corex-rmk-pair/right/keyboard.toml').read_text())
-        cls.preset = json.loads((ROOT / 'keymaps/CoreX-Cornix-default.vil').read_text())
+        cls.preset = json.loads((ROOT / 'firmware/keymaps/CoreX-Cornix-default.vil').read_text())
         cls.layers = cls.preset['layout']
 
     def test_base_typing_matches_known_physical_positions(self):

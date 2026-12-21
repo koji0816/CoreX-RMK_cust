@@ -11,9 +11,9 @@
 ./tools/build-target.sh left
 ```
 
-引数を省略すると右用をビルドします。出力先は `build/firmware/` です。右用のファイル名は `CoreX-Right-rev1.0-v0.11.17-encoder.uf2` です。
+引数を省略すると右用をビルドします。出力先は `build/firmware/` です。右用のファイル名は `CoreX-Right-rev1.0-v0.11.18-encoder.uf2` です。
 
-v0.11.17は実機確認前です。左がCornix純正の場合は[純正左との組み合わせ](https://github.com/yuchamichami/CoreX-RMK/tree/main/firmware/rev1.0#stock)を確認してください。
+v0.11.18は実機確認前です。左がCornix純正の場合は[純正左との組み合わせ](https://github.com/yuchamichami/CoreX-RMK/tree/main/firmware/rev1.0#stock)を確認してください。
 
 ## 実装を読む
 

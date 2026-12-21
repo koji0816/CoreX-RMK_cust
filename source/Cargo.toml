@@ -1,0 +1,24 @@
+# Keep local dependency identities relative to this workspace for repeatable UF2 builds.
+[workspace]
+resolver = "3"
+members = ["corex-rmk-pair/left", "corex-rmk-pair/right"]
+exclude = ["corex-rmk-upstream", "embassy-nrf-corex"]
+
+[profile.dev]
+codegen-units = 1      # better optimizations
+debug = true
+opt-level = 1
+overflow-checks = true
+lto = false
+panic = 'unwind'
+
+[profile.release]
+codegen-units = 1       # better optimizations
+debug = true            # no overhead for bare-metal
+opt-level = "z"         # optimize for binary size
+overflow-checks = false
+lto = "fat"
+
+# CoreX: USB transition cleanup is owned by the HAL, not generated register writes.
+[patch.crates-io]
+embassy-nrf = { path = "embassy-nrf-corex" }

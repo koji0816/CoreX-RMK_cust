@@ -420,6 +420,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "corex-pair-right"
+version = "0.11.8"
+dependencies = [
+ "bt-hci",
+ "const-gen",
+ "cortex-m",
+ "cortex-m-rt",
+ "defmt 1.1.1",
+ "defmt-rtt",
+ "embassy-executor",
+ "embassy-nrf",
+ "embassy-time",
+ "json",
+ "log",
+ "nrf-mpsl",
+ "nrf-sdc",
+ "panic-probe",
+ "rmk",
+ "static_cell",
+ "xz2",
+]
+
+[[package]]
 name = "cortex-m"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

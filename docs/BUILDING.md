@@ -20,6 +20,16 @@ git clone https://github.com/yuchamichami/CoreX-RMK.git
 cd CoreX-RMK
 ```
 
+macOSで左右CoreX用をビルドする場合は、Apple Siliconでも配布版と同じx86_64版のRustを使います。Apple SiliconではRosettaが必要です。以下を実行してから、対象の基板を選んでください。
+
+```sh
+brew install osx-cross/arm/arm-none-eabi-binutils
+brew install osx-cross/arm/arm-none-eabi-gcc@8
+export PATH="$(brew --prefix osx-cross/arm/arm-none-eabi-gcc@8)/bin:$PATH"
+arm-none-eabi-gcc --version
+rustup toolchain install 1.95.0-x86_64-apple-darwin --profile minimal --target thumbv7em-none-eabihf --component llvm-tools-preview
+```
+
 以下のコマンドはリポジトリのルートで実行します。初回はCargoが依存パッケージをダウンロードします。Vial定義の圧縮に使うliblzmaはソースから静的にビルドします。
 
 ## 対象を選ぶ
@@ -40,13 +50,6 @@ cd CoreX-RMK
 ## 配布版と照合する
 
 配布版の照合環境はApple SiliconのmacOS、Arm GCC 8.5.0（Homebrewの `osx-cross/arm/arm-none-eabi-gcc@8` 8.5.0_2）、上記のRustとflip-linkです。コンパイラの異なる環境ではビルドできてもバイト列が変わることがあります。
-
-```sh
-brew install osx-cross/arm/arm-none-eabi-binutils
-brew install osx-cross/arm/arm-none-eabi-gcc@8
-export PATH="$(brew --prefix osx-cross/arm/arm-none-eabi-gcc@8)/bin:$PATH"
-arm-none-eabi-gcc --version
-```
 
 左右CoreX用の10本をまとめてビルドし、リポジトリ内の配布ファイルと照合します。純正左を使う構成の8本は配布ファイルの検査のみです。
 

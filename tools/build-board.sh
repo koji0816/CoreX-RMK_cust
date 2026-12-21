@@ -52,7 +52,13 @@ if [ "${COREX_MODULES:-0}" = 1 ]; then
     esac
 fi
 export KEYBOARD_TOML_PATH
-COREX_RUSTC=$(rustup which --toolchain 1.95.0 rustc)
+# Cargo includes the Rust host in code generation. Use the same compiler
+# host on both Intel and Apple Silicon for the published dual-CoreX build.
+COREX_TOOLCHAIN=1.95.0
+if [ "${COREX_MODULES:-0}" = 1 ] && [ "$(uname -s)" = Darwin ]; then
+    COREX_TOOLCHAIN=1.95.0-x86_64-apple-darwin
+fi
+COREX_RUSTC=$(rustup which --toolchain "$COREX_TOOLCHAIN" rustc)
 COREX_RUST_BIN=$(dirname "$COREX_RUSTC")
 COREX_BUILD_REAL_GIT=$(command -v git)
 export COREX_BUILD_REAL_GIT
@@ -62,7 +68,7 @@ COREX_SYSROOT=$(rustc --print sysroot)
 COREX_HOST=$(rustc -vV | sed -n 's/^host: //p')
 COREX_OBJCOPY="$COREX_SYSROOT/lib/rustlib/$COREX_HOST/bin/llvm-objcopy"
 if [ ! -x "$COREX_OBJCOPY" ]; then
-    printf 'Missing llvm-objcopy. Run: rustup component add llvm-tools-preview --toolchain 1.95.0\n' >&2
+    printf 'Missing llvm-objcopy. Run: rustup component add llvm-tools-preview --toolchain %s\n' "$COREX_TOOLCHAIN" >&2
     exit 1
 fi
 command -v flip-link >/dev/null || { printf 'Missing flip-link. Run: cargo install flip-link --version 0.1.12 --locked\n' >&2; exit 1; }

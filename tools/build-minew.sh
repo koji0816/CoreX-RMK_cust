@@ -1,9 +1,9 @@
 #!/bin/sh
 # Minew rev1.1 right, dual PAW3222 or PORT1 FPC encoder + PORT2 PAW3222. Build only; never flashes or publishes.
 set -eu
-COREX_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+COREX_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 COREX_VARIANT=${1:-both}
-case "$COREX_VARIANT" in s140v6|s140v7|both) ;; *) echo 'Usage: ./build-minew.sh [s140v6|s140v7|both] [trackball|encoder-fpc]' >&2; exit 2 ;; esac
+case "$COREX_VARIANT" in s140v6|s140v7|both) ;; *) echo 'Usage: ./tools/build-minew.sh [s140v6|s140v7|both] [trackball|encoder-fpc]' >&2; exit 2 ;; esac
 case "${2:-trackball}" in
     trackball) COREX_MINEW_BOARD=minew-r-rev1_1 ;;
     encoder-fpc) COREX_MINEW_BOARD=minew-encoder-fpc-port1 ;;

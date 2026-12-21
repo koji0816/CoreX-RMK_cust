@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 [ "$#" -le 1 ] || exit 2
 case "${1:-right}" in
   right) exec ./tools/build-modules.sh Right-rev1.1 trackball ;;
-  *) echo "Usage: ./build-target.sh [right]" >&2; exit 2 ;;
+  *) echo "Usage: ./tools/build-target.sh [right]" >&2; exit 2 ;;
 esac

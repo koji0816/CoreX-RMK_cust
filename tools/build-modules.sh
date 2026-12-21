@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-export COREX_MODULES=1 COREX_RAYTAC_APP_BASE=0x26000 COREX_FIRMWARE_VERSION=0.11.17
+export COREX_MODULES=1 COREX_RAYTAC_APP_BASE=0x26000 COREX_FIRMWARE_VERSION=0.11.18
 export COREX_LABEL="${1:?Left-rev1.0, Right-rev1.0 or Right-rev1.1}"
 export COREX_MODULE="${2:?trackball, encoder, trackpad or trackpoint}"
 [ "$#" -eq 2 ] || exit 2

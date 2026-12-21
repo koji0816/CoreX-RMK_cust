@@ -27,9 +27,10 @@ jobs:
       - name: Run checks
         run: |
           ./tools/test.sh
+          python3 tools/package_download.py
           COREX_MODULES=1 ./tools/test_ble.sh
   firmware-builds:
-    name: Build legacy and paired firmware
+    name: Build legacy firmware and check paired images on Linux
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -49,8 +50,37 @@ jobs:
         run: |
           python3 tools/package_release.py
           python3 tools/verify_release.py --development --rebuilt --require-identical
-      - name: Check paired builds against the distribution
+      - name: Check the paired build on Linux
         run: |
-          tools/build-modules.sh Right-rev1.1 trackpad
-          tools/build-modules.sh Left-rev1.0 encoder
-          python3 tools/verify_release.py --module-build build/firmware/CoreX-Right-rev1.1-*-trackpad.uf2 --module-build build/firmware/CoreX-Left-rev1.0-*-encoder.uf2
+          ./tools/build-modules.sh Right-rev1.1 trackpad
+          ./tools/build-modules.sh Left-rev1.0 encoder
+          python3 tools/verify_release.py \
+            --module-build build/firmware/CoreX-Right-rev1.1-v0.11.18-trackpad.uf2 \
+            --module-build build/firmware/CoreX-Left-rev1.0-v0.11.18-encoder.uf2
+          sha256sum build/firmware/*-v0.11.18-*.uf2
+  paired-release:
+    name: Compare ${{ matrix.board }} against the release
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [Left-rev1.0, Right-rev1.0, Right-rev1.1]
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the release toolchain
+        run: |
+          brew install osx-cross/arm/arm-none-eabi-gcc@8
+          arm_bin="$(brew --prefix arm-none-eabi-gcc@8)/bin"
+          "$arm_bin/arm-none-eabi-gcc" --version | grep -F '8.5.0_2'
+          echo "$arm_bin" >> "$GITHUB_PATH"
+          rustup toolchain install 1.95.0 --profile minimal --target thumbv7em-none-eabihf --component llvm-tools-preview
+          cargo +1.95.0 install flip-link --version 0.1.12 --locked
+      - name: Compare every paired UF2 byte for byte
+        run: ./tools/build-paired.sh "${{ matrix.board }}"

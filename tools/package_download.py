@@ -17,7 +17,8 @@ for image in manifest['images']:
     files.append(path)
 files += [ROOT / name for name in ['firmware/manifest.json', 'firmware/SHA256SUMS',
           'README.md', 'docs/usage.md', 'docs/install.md', 'firmware/README.md', 'firmware/rev1.0/README.md', 'firmware/rev1.1/README.md', 'firmware/keymaps/README.md',
-          'firmware/keymaps/CoreX-default.vil']]
+          'firmware/keymaps/CoreX-default.vil', 'firmware/keymaps/CoreX-trackpad-default.vil',
+          'firmware/keymaps/CoreX-trackpoint-default.vil']]
 files += [p for p in (ROOT / 'licenses').rglob('*') if p.is_file()]
 included = {path.resolve() for path in files}
 
@@ -52,7 +53,8 @@ with ZipFile(out, 'w', ZIP_DEFLATED) as archive:
 
 まず firmware/README.md で右側の基板を選んでください。
 次に左側の基板とモジュールを確認してください。書き込み手順は docs/install.md にあります。
-左右ともCoreXの構成（v0.11.17）は実機確認前です。
+左右ともCoreXの構成（v0.11.18）は実機確認前です。
+初期配列に戻す場合は、firmware/keymaps/README.md で右用UF2に合うファイルを選んでください。
 
 ファームのソースコード、ライセンス中の参照ファイル:
 https://github.com/yuchamichami/CoreX-RMK

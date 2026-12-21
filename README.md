@@ -1,13 +1,13 @@
 # CoreX Rev1.0 · トラックポイント
 
-[全ブランチ](https://github.com/yuchamichami/CoreX-RMK/tree/main) · [基板のピン配置](docs/rev1.0.md) · [ビルド環境](BUILDING.md) · [配布UF2](https://github.com/yuchamichami/CoreX-RMK/tree/main/firmware/rev1.0)
+[全ブランチ](https://github.com/yuchamichami/CoreX-RMK/tree/main) · [基板のピン配置](docs/rev1.0.md) · [回路図](docs/hardware/right-rev1.0.md) · [ビルド環境](docs/BUILDING.md) · [配布UF2](https://github.com/yuchamichami/CoreX-RMK/tree/main/firmware/rev1.0)
 
-PORT 1にトラックポイント、PORT 2にトラックボールを接続できます。トラックポイントのビルド対象は右のRev1.0だけです。
+**PORT 2はトラックボール固定です。** PORT 1にトラックポイントを接続します。この構成は右のRev1.0専用です。
 
 ## 左右ともCoreXで使う場合
 
 ```sh
-./build-target.sh right
+./tools/build-target.sh right
 ```
 
 左側は [Rev1.0の構成表](docs/rev1.0.md#左基板) から使用するモジュールを選んでください。
@@ -24,4 +24,4 @@ v0.11.17は実機確認前です。左がCornix純正の場合は[純正左と�
 - [動作モード](source/corex-rmk-pair/right/src/trackpoint_mode.rs)
 - [左右通信](source/corex-rmk-upstream/rmk/src/split/modules.rs) · [右での受信処理](source/corex-rmk-pair/right/src/left_modules.rs)
 
-[テスト](BUILDING.md#テストの範囲) · [ライセンス](THIRD_PARTY_NOTICES.md)
+[テスト](docs/BUILDING.md#テストの範囲) · [ライセンス](licenses/THIRD_PARTY_NOTICES.md)

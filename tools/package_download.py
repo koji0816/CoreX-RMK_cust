@@ -16,8 +16,8 @@ for image in manifest['images']:
     verify(image, path)
     files.append(path)
 files += [ROOT / name for name in ['firmware/manifest.json', 'firmware/SHA256SUMS',
-          'README.md', 'docs/usage.md', 'docs/install.md', 'firmware/README.md', 'firmware/rev1.0/README.md', 'firmware/rev1.1/README.md', 'keymaps/README.md',
-          'keymaps/CoreX-default.vil', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD_PARTY_NOTICES.md']]
+          'README.md', 'docs/usage.md', 'docs/install.md', 'firmware/README.md', 'firmware/rev1.0/README.md', 'firmware/rev1.1/README.md', 'firmware/keymaps/README.md',
+          'firmware/keymaps/CoreX-default.vil']]
 files += [p for p in (ROOT / 'licenses').rglob('*') if p.is_file()]
 included = {path.resolve() for path in files}
 
@@ -44,7 +44,7 @@ out = ROOT / 'build/downloads' / f"CoreX-firmware-{manifest['release']}.zip"
 out.parent.mkdir(parents=True, exist_ok=True)
 with ZipFile(out, 'w', ZIP_DEFLATED) as archive:
     for path in sorted(files):
-        if path.suffix == '.md' and not path.is_relative_to(ROOT / 'licenses'):
+        if path.suffix == '.md' and (not path.is_relative_to(ROOT / 'licenses') or path.name == 'THIRD_PARTY_NOTICES.md'):
             archive.writestr(path.relative_to(ROOT).as_posix(), documentation(path))
         else:
             archive.write(path, path.relative_to(ROOT))

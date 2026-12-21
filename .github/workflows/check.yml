@@ -44,7 +44,7 @@ jobs:
           rustup toolchain install 1.95.0 --profile minimal --target thumbv7em-none-eabihf --component llvm-tools-preview
           cargo +1.95.0 install flip-link --version 0.1.12 --locked
       - name: Build application images
-        run: ./build.sh all
+        run: ./tools/build.sh all
       - name: Verify legacy builds in an isolated directory
         run: |
           python3 tools/package_release.py

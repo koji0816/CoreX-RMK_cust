@@ -102,6 +102,15 @@ impl<W: Wire> PawWire<W> {
         }
     }
 }
+#[allow(dead_code)]
+const GAIN_DEN: i32 = 5;
+#[allow(dead_code)]
+const ACCEL_DEN: i32 = 64;
+#[allow(dead_code)]
+const TOTAL_DEN: i32 = GAIN_DEN * ACCEL_DEN;
+#[allow(dead_code)]
+const ACCEL_MAX: i32 = 136; // 136 / 64 = 2.125x cap for fast cross-monitor flicks
+
 #[derive(Default)]
 pub struct Scale {
     x: i32,
@@ -113,19 +122,55 @@ pub fn gesture_motion(x: i16, y: i16) -> (i16, i16) {
     // Do not apply the cursor gain or its fractional accumulator to gestures.
     (x.saturating_neg(), y.saturating_neg())
 }
+/// Fixed-point velocity multiplier in 1/64 units (64 = 1.00x, capped at 136 = 2.125x).
+/// Uses octagonal distance (max + min/2) per 15ms poll so diagonal flicks match
+/// horizontal/vertical feel, using pure integer math without floating-point bloat.
+#[allow(dead_code)]
+pub fn accel_factor(x: i16, y: i16) -> i32 {
+    let ax = u32::from(x.unsigned_abs());
+    let ay = u32::from(y.unsigned_abs());
+    let (major, minor) = if ax >= ay { (ax, ay) } else { (ay, ax) };
+    let speed = major + (minor >> 1);
+    if speed <= 12 {
+        // Fine aiming / precision plateau: exact 1.00x Vial base gain.
+        ACCEL_DEN
+    } else if speed <= 32 {
+        // Smooth transition: 1.00x (64/64) -> 1.3125x (84/64).
+        ACCEL_DEN + (speed - 12) as i32
+    } else if speed <= 64 {
+        // Brisk flick ramp: 1.3125x (84/64) -> 2.125x (136/64).
+        84 + (((speed - 32) * 13) >> 3) as i32
+    } else {
+        // Fast cross-monitor cap: 2.125x (136/64).
+        ACCEL_MAX
+    }
+}
 impl Scale {
     // Cursor gain -4/5: 2x the initial RMK/ZMK -2/5 setting.
     // Preserve the fractions instead of discarding slow one-count movements.
     #[cfg(test)]
     pub fn cursor(&mut self, x: i16, y: i16) -> (i16, i16) {
-        self.cursor_with_gain(x,y,4,4)
+        self.cursor_with_gain(x, y, 4, 4)
     }
-    pub fn cursor_with_gain(&mut self, x: i16, y: i16, nx:i32, ny:i32) -> (i16, i16) {
-        self.x -= i32::from(x) * nx;
-        self.y -= i32::from(y) * ny;
-        let out = ((self.x / 5) as i16, (self.y / 5) as i16);
-        self.x %= 5;
-        self.y %= 5;
+    pub fn cursor_with_gain(&mut self, x: i16, y: i16, nx: i32, ny: i32) -> (i16, i16) {
+        self.apply(x, y, nx, ny, accel_factor(x, y))
+    }
+    /// Apply Vial cursor gain and mounting-axis inversion without velocity acceleration
+    /// (used by Sniper precision mode so fast micro-corrections stay strictly linear).
+    #[allow(dead_code)]
+    pub fn cursor_linear_with_gain(&mut self, x: i16, y: i16, nx: i32, ny: i32) -> (i16, i16) {
+        self.apply(x, y, nx, ny, ACCEL_DEN)
+    }
+    #[allow(dead_code)]
+    fn apply(&mut self, x: i16, y: i16, nx: i32, ny: i32, accel: i32) -> (i16, i16) {
+        self.x -= i32::from(x) * nx * accel;
+        self.y -= i32::from(y) * ny * accel;
+        let out = (
+            (self.x / TOTAL_DEN).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+            (self.y / TOTAL_DEN).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+        );
+        self.x %= TOTAL_DEN;
+        self.y %= TOTAL_DEN;
         out
     }
     pub fn reset(&mut self) {
@@ -310,18 +355,80 @@ mod tests {
     }
     #[test]
     fn independent_axes_preserve_small_motion() {
-        let mut s=Scale::default();
-        let mut total=(0,0);
-        for _ in 0..100 { let v=s.cursor_with_gain(1,-1,1,8); total.0+=v.0;total.1+=v.1; }
-        assert_eq!(total,(-20,160));
+        let mut s = Scale::default();
+        let mut total = (0, 0);
+        for _ in 0..100 {
+            let v = s.cursor_with_gain(1, -1, 1, 8);
+            total.0 += v.0;
+            total.1 += v.1;
+        }
+        assert_eq!(total, (-20, 160));
         s.reset();
-        assert_eq!(s.cursor_with_gain(-128,127,8,8),(204,-203));
+        // Fast flick (-128, 127) hits the 2.125x (136/64) cap:
+        // 128 * 8 * 136 / 320 = 435, -127 * 8 * 136 / 320 = -431.
+        assert_eq!(s.cursor_with_gain(-128, 127, 8, 8), (435, -431));
+        s.reset();
+        // Linear mode (Sniper) keeps exact 8/5 gain without velocity boost.
+        assert_eq!(s.cursor_linear_with_gain(-128, 127, 8, 8), (204, -203));
     }
     #[test]
     fn signed_bytes_cover_extremes() {
         assert_eq!((0x80u8 as i8) as i16, -128);
         assert_eq!((0xffu8 as i8) as i16, -1);
-        assert_eq!(Scale::default().cursor(-128, 127), (102, -101));
+        // At default 4/5 gain and 2.125x fast cap:
+        // 128 * 4 * 136 / 320 = 217, -127 * 4 * 136 / 320 = -215.
+        assert_eq!(Scale::default().cursor(-128, 127), (217, -215));
+    }
+    #[test]
+    fn velocity_curve_is_flat_for_fine_aiming_monotonic_and_capped() {
+        for &(x, y) in &[(0, 0), (1, 0), (-1, 1), (12, 0), (0, -12), (8, 8), (10, -5)] {
+            assert_eq!(accel_factor(x, y), ACCEL_DEN, "fine aiming should stay 1.0x for ({x},{y})");
+        }
+        let mut prev = accel_factor(0, 0);
+        for speed in 1..=127i16 {
+            let factor = accel_factor(speed, 0);
+            assert!(factor >= prev, "accel must be monotonic at speed={speed}");
+            assert!(factor <= ACCEL_MAX, "accel must not exceed cap at speed={speed}");
+            prev = factor;
+        }
+        assert_eq!(accel_factor(20, 0), 72);
+        assert_eq!(accel_factor(32, 0), 84);
+        assert_eq!(accel_factor(64, 0), ACCEL_MAX);
+        assert_eq!(accel_factor(127, 0), ACCEL_MAX);
+        assert_eq!(accel_factor(i16::MIN, i16::MIN), ACCEL_MAX);
+        for &(x, y) in &[(5, 18), (30, 12), (48, 48)] {
+            let f = accel_factor(x, y);
+            assert_eq!(accel_factor(-x, y), f);
+            assert_eq!(accel_factor(x, -y), f);
+            assert_eq!(accel_factor(-x, -y), f);
+            assert_eq!(accel_factor(y, x), f);
+        }
+    }
+    #[test]
+    fn fast_flick_accelerates_proportionally_with_vial_gain() {
+        let mut prev_fast = 0i16;
+        for gain in [1, 2, 3, 4, 6, 8] {
+            let mut slow_scale = Scale::default();
+            let mut slow_total = 0i32;
+            for _ in 0..80 {
+                slow_total += i32::from(slow_scale.cursor_with_gain(1, 0, gain, gain).0);
+            }
+            let mut fast_scale = Scale::default();
+            let fast = fast_scale.cursor_with_gain(80, 0, gain, gain).0;
+            // Fast flick at speed=80 hits 2.125x cap -> strictly > 2x of slow movement.
+            assert!(
+                fast.abs() as i32 >= slow_total.abs() * 2,
+                "gain={gain}: fast={fast} slow={slow_total}"
+            );
+            assert!(
+                fast.abs() > prev_fast.abs(),
+                "higher Vial gain must scale fast flicks: gain={gain} fast={fast} prev={prev_fast}"
+            );
+            prev_fast = fast;
+        }
+        // Default 4/5 gain: 80 counts -> -64 linear, -136 accelerated (exact 2.125x).
+        assert_eq!(Scale::default().cursor_linear_with_gain(80, 0, 4, 4), (-64, 0));
+        assert_eq!(Scale::default().cursor_with_gain(80, 0, 4, 4), (-136, 0));
     }
 
     #[test]

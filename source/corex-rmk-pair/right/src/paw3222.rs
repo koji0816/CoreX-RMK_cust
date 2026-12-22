@@ -241,7 +241,8 @@ impl<'a> Paw3222<'a> {
         // applies gain once, so a queued layer change cannot reinterpret
         // already-scaled cursor data as scrolling (or the reverse).
         // Apply Vial's persisted AML setting before any motion subscriber sees
-        // this sample. No 50ms settings timer is needed while the ball is idle.
+        // this sample. Active gesture suppression is checked atomically by RMK's
+        // AutoMouseLayerRunner. No 50ms settings timer is needed while idle.
         #[cfg(not(feature="raytac-l-rev1"))]
         rmk::set_auto_mouse_layer_enabled(crate::tuning::aml_enabled(self.keymap));
         publish_event(PointingEvent {

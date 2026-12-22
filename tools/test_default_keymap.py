@@ -122,6 +122,7 @@ class DefaultKeymapTests(unittest.TestCase):
             'prior_idle_time': '200ms',
             'keep_on_modifier': True,
             'ignore_higher_layer': True,
+            'ignore_encoder': True,
         }
         right_configs = sorted((ROOT / 'source/corex-rmk-pair/right').glob('keyboard*.toml'))
         left_configs = sorted((ROOT / 'source/corex-rmk-pair/left').glob('keyboard*.toml'))
@@ -134,6 +135,7 @@ class DefaultKeymapTests(unittest.TestCase):
                 self.assertEqual(len(entries), 1)
                 self.assertEqual(entries[0], expected_aml)
                 self.assertGreaterEqual(cfg['event']['action']['subs'], 1)
+                self.assertGreaterEqual(cfg['event']['sleep_state']['subs'], 5)
 
     def test_bluetooth_uses_left_column_and_no_accidental_peer_reset(self):
         for index in (4, 5):
@@ -149,10 +151,14 @@ class DefaultKeymapTests(unittest.TestCase):
     def test_encoder_direction_and_buttons_follow_stock(self):
         for layer in self.preset['encoder_layout'][:7]:
             self.assertEqual(layer, [['KC_WH_U', 'KC_WH_D'], ['KC_VOLD', 'KC_VOLU']])
+        for layer in self.preset['encoder_layout'][7:]:
+            self.assertEqual(layer, [['KC_TRNS', 'KC_TRNS'], ['KC_TRNS', 'KC_TRNS']])
         for layer in self.config['keymap']['layer'][:7]:
             # RMK orders CW then CCW, while Vial stores CCW then CW.
             self.assertEqual(layer['encoders'],
                              [['MouseWheelDown', 'MouseWheelUp'], ['AudioVolUp', 'AudioVolDown']])
+        for layer in self.config['keymap']['layer'][7:]:
+            self.assertEqual(layer['encoders'], [['_', '_'], ['_', '_']])
         for index in (0, 1, 4, 5, 6):
             self.assertEqual(self.layers[index][0][5], 'KC_BTN3')
             self.assertEqual(self.layers[index][6][6], 'KC_MUTE')

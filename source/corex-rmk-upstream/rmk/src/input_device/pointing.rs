@@ -17,7 +17,7 @@ use crate::channel::send_hid_report;
 use crate::event::{
     Axis, AxisEvent, AxisValType, PointingEvent, PointingProcessorEvent, PointingSetCpiEvent, SleepStateEvent,
 };
-use crate::hid::{KeyboardReport, MouseReport, Report};
+use crate::hid::{MouseReport, Report};
 use crate::keymap::KeyMap;
 
 pub const ALL_POINTING_DEVICES: u8 = 255;
@@ -380,6 +380,16 @@ pub struct ScrollConfig {
     pub invert_x: bool,
     /// Invert Y axis. In scroll mode Y maps to wheel, so this reverses scroll direction.
     pub invert_y: bool,
+    /// Lock scrolling to the dominant axis to suppress accidental cross-axis drift.
+    pub axis_lock: bool,
+}
+
+impl ScrollConfig {
+    /// Enable or disable dominant-axis locking during scrolling.
+    pub const fn with_axis_lock(mut self, axis_lock: bool) -> Self {
+        self.axis_lock = axis_lock;
+        self
+    }
 }
 
 impl Default for ScrollConfig {
@@ -391,6 +401,7 @@ impl Default for ScrollConfig {
             divisor_y: 8,
             invert_x: false,
             invert_y: false,
+            axis_lock: false,
         }
     }
 }
@@ -500,6 +511,146 @@ impl MotionAccumulator {
     }
 }
 
+/// Dominant axis latched during [`PointingMode::Scroll`] when `axis_lock` is enabled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum LockedScrollAxis {
+    #[default]
+    None,
+    Horizontal,
+    Vertical,
+}
+
+/// Hysteresis state for dominant-axis locking in [`PointingMode::Scroll`].
+///
+/// Suppresses minor cross-axis drift during vertical or horizontal scrolling,
+/// resetting the suppressed axis's accumulator remainder so small jitter never
+/// builds up into stray wheel/pan ticks. Automatically releases the lock after
+/// a brief idle pause or sustained strongly-dominant movement on the other axis.
+#[derive(Clone, Debug, Default)]
+struct ScrollAxisLock {
+    axis: LockedScrollAxis,
+    last_motion: Option<Instant>,
+    probe_x: u32,
+    probe_y: u32,
+    opposing_energy: u32,
+}
+
+impl ScrollAxisLock {
+    /// Pause duration after which an active axis lock releases automatically.
+    const IDLE_RESET: Duration = Duration::from_millis(200);
+    /// Minimum cumulative counts on the dominant axis before latching the lock.
+    const LOCK_THRESHOLD: u32 = 4;
+    /// Cumulative strongly-dominant cross-axis counts required to switch axes without pausing.
+    const BREAKOUT_THRESHOLD: u32 = 24;
+
+    fn reset(&mut self) {
+        self.axis = LockedScrollAxis::None;
+        self.last_motion = None;
+        self.probe_x = 0;
+        self.probe_y = 0;
+        self.opposing_energy = 0;
+    }
+
+    fn filter(
+        &mut self,
+        x: i16,
+        y: i16,
+        x_enabled: bool,
+        y_enabled: bool,
+        now: Instant,
+        accumulator: &mut MotionAccumulator,
+    ) -> (i16, i16) {
+        let x = if x_enabled { x } else { 0 };
+        let y = if y_enabled { y } else { 0 };
+        if x == 0 && y == 0 {
+            return (0, 0);
+        }
+
+        if let Some(last) = self.last_motion {
+            if now.saturating_duration_since(last) >= Self::IDLE_RESET {
+                self.axis = LockedScrollAxis::None;
+                self.probe_x = 0;
+                self.probe_y = 0;
+                self.opposing_energy = 0;
+            }
+        }
+        self.last_motion = Some(now);
+
+        let ax = x.unsigned_abs() as u32;
+        let ay = y.unsigned_abs() as u32;
+
+        match self.axis {
+            LockedScrollAxis::None => {
+                self.probe_x = self.probe_x.saturating_add(ax);
+                self.probe_y = self.probe_y.saturating_add(ay);
+
+                if self.probe_y >= self.probe_x.saturating_mul(2) {
+                    if self.probe_y >= Self::LOCK_THRESHOLD {
+                        self.axis = LockedScrollAxis::Vertical;
+                        self.probe_x = 0;
+                        self.probe_y = 0;
+                        self.opposing_energy = 0;
+                    }
+                    accumulator.reset_x();
+                    (0, y)
+                } else if self.probe_x >= self.probe_y.saturating_mul(2) {
+                    if self.probe_x >= Self::LOCK_THRESHOLD {
+                        self.axis = LockedScrollAxis::Horizontal;
+                        self.probe_x = 0;
+                        self.probe_y = 0;
+                        self.opposing_energy = 0;
+                    }
+                    accumulator.reset_y();
+                    (x, 0)
+                } else {
+                    // Keep ambiguous diagonal probes bounded so later directional intent latches promptly.
+                    if self.probe_x >= Self::BREAKOUT_THRESHOLD && self.probe_y >= Self::BREAKOUT_THRESHOLD {
+                        self.probe_x /= 2;
+                        self.probe_y /= 2;
+                    }
+                    if ay >= ax {
+                        accumulator.reset_x();
+                        (0, y)
+                    } else {
+                        accumulator.reset_y();
+                        (x, 0)
+                    }
+                }
+            }
+            LockedScrollAxis::Vertical => {
+                if ax >= ay.saturating_mul(2) && ax > 0 {
+                    self.opposing_energy = self.opposing_energy.saturating_add(ax);
+                    if self.opposing_energy >= Self::BREAKOUT_THRESHOLD {
+                        self.axis = LockedScrollAxis::Horizontal;
+                        self.opposing_energy = 0;
+                        accumulator.reset_y();
+                        return (x, 0);
+                    }
+                } else {
+                    self.opposing_energy = 0;
+                }
+                accumulator.reset_x();
+                (0, y)
+            }
+            LockedScrollAxis::Horizontal => {
+                if ay >= ax.saturating_mul(2) && ay > 0 {
+                    self.opposing_energy = self.opposing_energy.saturating_add(ay);
+                    if self.opposing_energy >= Self::BREAKOUT_THRESHOLD {
+                        self.axis = LockedScrollAxis::Vertical;
+                        self.opposing_energy = 0;
+                        accumulator.reset_x();
+                        return (0, y);
+                    }
+                } else {
+                    self.opposing_energy = 0;
+                }
+                accumulator.reset_y();
+                (x, 0)
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct PointingProcessorConfig {
     /// The id of the PointingDevice this processor handles.
@@ -532,6 +683,8 @@ pub struct PointingProcessor<'a> {
     config: PointingProcessorConfig,
     /// Motion accumulator for scroll/sniper modes
     accumulator: MotionAccumulator,
+    /// Dominant-axis lock state for scroll mode
+    scroll_axis_lock: ScrollAxisLock,
     /// current active mode
     current_mode: PointingMode,
 }
@@ -543,13 +696,18 @@ impl<'a> PointingProcessor<'a> {
             keymap,
             config,
             accumulator: MotionAccumulator::default(),
+            scroll_axis_lock: ScrollAxisLock::default(),
             current_mode: PointingMode::default(),
         }
     }
 
     /// Set the pointing mode
     pub fn set_pointing_mode(&mut self, mode: PointingMode) -> &mut Self {
-        self.current_mode = mode;
+        if self.current_mode != mode {
+            self.accumulator.reset();
+            self.scroll_axis_lock.reset();
+            self.current_mode = mode;
+        }
         self
     }
 
@@ -612,9 +770,21 @@ impl<'a> PointingProcessor<'a> {
                         }
                     }
                     PointingMode::Scroll(scroll_config) => {
+                        let (scroll_x, scroll_y) = if scroll_config.axis_lock {
+                            self.scroll_axis_lock.filter(
+                                x,
+                                y,
+                                scroll_config.multiplier_x != 0 && scroll_config.divisor_x != 0,
+                                scroll_config.multiplier_y != 0 && scroll_config.divisor_y != 0,
+                                Instant::now(),
+                                &mut self.accumulator,
+                            )
+                        } else {
+                            (x, y)
+                        };
                         let (sx, sy) = self.accumulator.accumulate(
-                            x,
-                            y,
+                            scroll_x,
+                            scroll_y,
                             (scroll_config.multiplier_x, scroll_config.divisor_x),
                             (scroll_config.multiplier_y, scroll_config.divisor_y),
                         );
@@ -662,7 +832,9 @@ impl<'a> PointingProcessor<'a> {
             PointingMode::Caret(caret_config) => {
                 if let Some((keycode, count)) = compute_caret_taps(x, y, &mut self.accumulator, &caret_config) {
                     for _ in 0..count {
-                        tap_key(keycode).await;
+                        if !tap_key(keycode) {
+                            break;
+                        }
                     }
                 }
             }
@@ -681,29 +853,11 @@ impl<'a> PointingProcessor<'a> {
     }
 }
 
-/// Tap a key (press and release with a short delay) - used for caret mode
-/// NOTE: This is a basic implementation because at the current state Keyboard (in keyboard.rs) does not support
-/// sending in KeyActions from the processor layer. If that changes in the future, this can be updated to use KeyActions and support more complex behavior (e.g. modifiers, macros).
-/// For the time being, this sends only simple key taps without modifiers.
-async fn tap_key(keycode: HidKeyCode) {
-    // Press
-    send_hid_report(Report::KeyboardReport(KeyboardReport {
-        modifier: 0,
-        reserved: 0,
-        leds: 0,
-        keycodes: [keycode as u8, 0, 0, 0, 0, 0],
-    }))
-    .await;
-    Timer::after_millis(5).await;
-    // Release
-    send_hid_report(Report::KeyboardReport(KeyboardReport {
-        modifier: 0,
-        reserved: 0,
-        leds: 0,
-        keycodes: [0, 0, 0, 0, 0, 0],
-    }))
-    .await;
-    Timer::after_millis(5).await;
+/// Queue a synthetic key tap through the keyboard task (used for caret mode) so
+/// currently held modifiers (Shift, Ctrl, Alt, Gui) and any other held keys are
+/// preserved across press and release.
+fn tap_key(keycode: HidKeyCode) -> bool {
+    gesture::queue_caret_key(keycode)
 }
 
 /// Pure function: given a (x, y) motion delta, decide whether caret mode
@@ -1590,6 +1744,7 @@ mod tests {
             divisor_y: 8,
             invert_x: false,
             invert_y: false,
+            axis_lock: false,
         };
 
         // Small motion that doesn't produce output
@@ -1668,6 +1823,8 @@ mod tests {
         assert_eq!(config.divisor_y, 8);
         assert!(!config.invert_x);
         assert!(!config.invert_y);
+        assert!(!config.axis_lock);
+        assert!(config.with_axis_lock(true).axis_lock);
     }
 
     #[test]
@@ -1732,6 +1889,7 @@ mod tests {
             divisor_y: 8,
             invert_x: false,
             invert_y: false,
+            axis_lock: false,
         };
 
         // Test asymmetric divisors
@@ -1755,6 +1913,7 @@ mod tests {
             divisor_y: 8,
             invert_x: false,
             invert_y: false,
+            axis_lock: false,
         };
         let (sx, sy) = acc.accumulate(
             10,
@@ -1778,6 +1937,7 @@ mod tests {
             divisor_y: 8,
             invert_x: false,
             invert_y: false,
+            axis_lock: false,
         };
         let (sx, sy) = acc.accumulate(
             10,
@@ -1801,6 +1961,7 @@ mod tests {
             divisor_y: 8,
             invert_x: false,
             invert_y: false,
+            axis_lock: false,
         };
         // First call: sub-threshold, only remainder accumulates
         let (sx, sy) = acc.accumulate(
@@ -1895,5 +2056,429 @@ mod tests {
         let (ox, oy) = acc.accumulate(i16::MIN, i16::MIN, (1, 1), (1, 1));
         assert_eq!(ox, i16::MIN);
         assert_eq!(oy, i16::MIN);
+    }
+
+    // === Mode switch accumulator reset, ScrollAxisLock, Caret modifier & Sniper tests ===
+
+    #[test]
+    fn test_scroll_config_with_axis_lock_builder() {
+        const LOCKED: ScrollConfig = ScrollConfig {
+            multiplier_x: 1,
+            divisor_x: 8,
+            multiplier_y: 1,
+            divisor_y: 8,
+            invert_x: false,
+            invert_y: false,
+            axis_lock: false,
+        }
+        .with_axis_lock(true);
+
+        assert!(LOCKED.axis_lock);
+        assert!(!LOCKED.with_axis_lock(false).axis_lock);
+        assert!(!ScrollConfig::default().axis_lock);
+        assert!(ScrollConfig::default().with_axis_lock(true).axis_lock);
+    }
+
+    #[test]
+    fn test_scroll_axis_lock_suppresses_x_drift_during_vertical_scroll() {
+        let mut lock = ScrollAxisLock::default();
+        let mut acc = MotionAccumulator::default();
+        let mut now = Instant::from_millis(1000);
+
+        // Dominant vertical scroll with recurring minor X drift
+        for (x, y) in [(2, 10), (3, 8), (-2, 9), (4, 2), (2, 11)] {
+            let (fx, fy) = lock.filter(x, y, true, true, now, &mut acc);
+            assert_eq!(fx, 0, "X drift must be suppressed while locked vertically");
+            assert_eq!(fy, y);
+            let (sx, _sy) = acc.accumulate(fx, fy, (1, 8), (1, 8));
+            assert_eq!(sx, 0);
+            assert_eq!(acc.remainder_x, 0);
+            now = now + Duration::from_millis(15);
+        }
+        assert_eq!(lock.axis, LockedScrollAxis::Vertical);
+    }
+
+    #[test]
+    fn test_scroll_axis_lock_suppresses_y_drift_during_horizontal_scroll() {
+        let mut lock = ScrollAxisLock::default();
+        let mut acc = MotionAccumulator::default();
+        let mut now = Instant::from_millis(1000);
+
+        // Dominant horizontal scroll with recurring minor Y drift
+        for (x, y) in [(10, 2), (8, -3), (9, 2), (2, 4), (11, -1)] {
+            let (fx, fy) = lock.filter(x, y, true, true, now, &mut acc);
+            assert_eq!(fx, x);
+            assert_eq!(fy, 0, "Y drift must be suppressed while locked horizontally");
+            let (_sx, sy) = acc.accumulate(fx, fy, (1, 8), (1, 8));
+            assert_eq!(sy, 0);
+            assert_eq!(acc.remainder_y, 0);
+            now = now + Duration::from_millis(15);
+        }
+        assert_eq!(lock.axis, LockedScrollAxis::Horizontal);
+    }
+
+    #[test]
+    fn test_scroll_axis_lock_switches_cleanly_after_idle_pause() {
+        let mut lock = ScrollAxisLock::default();
+        let mut acc = MotionAccumulator::default();
+        let t0 = Instant::from_millis(1000);
+
+        // Lock onto Vertical and leave a partial Y remainder
+        let (fx, fy) = lock.filter(1, 6, true, true, t0, &mut acc);
+        assert_eq!((fx, fy), (0, 6));
+        assert_eq!(lock.axis, LockedScrollAxis::Vertical);
+        acc.accumulate(fx, fy, (1, 8), (1, 8));
+        assert_eq!(acc.remainder_y, 6);
+
+        // Pause >= IDLE_RESET, then scroll horizontally
+        let t1 = t0 + ScrollAxisLock::IDLE_RESET;
+        let (fx, fy) = lock.filter(10, 1, true, true, t1, &mut acc);
+        assert_eq!((fx, fy), (10, 0));
+        assert_eq!(lock.axis, LockedScrollAxis::Horizontal);
+        assert_eq!(acc.remainder_y, 0, "Y remainder must clear when switching to Horizontal");
+    }
+
+    #[test]
+    fn test_scroll_axis_lock_switches_on_strong_opposite_motion() {
+        let mut lock = ScrollAxisLock::default();
+        let mut acc = MotionAccumulator::default();
+        let mut now = Instant::from_millis(1000);
+
+        // Lock onto Vertical
+        let (fx, fy) = lock.filter(0, 10, true, true, now, &mut acc);
+        assert_eq!((fx, fy), (0, 10));
+        assert_eq!(lock.axis, LockedScrollAxis::Vertical);
+        acc.accumulate(fx, fy, (1, 8), (1, 8));
+        assert_eq!(acc.remainder_y, 2);
+
+        // First strong horizontal frame (< BREAKOUT_THRESHOLD): stays Vertical
+        now = now + Duration::from_millis(15);
+        let (fx, fy) = lock.filter(12, 1, true, true, now, &mut acc);
+        assert_eq!((fx, fy), (0, 1));
+        assert_eq!(lock.axis, LockedScrollAxis::Vertical);
+
+        // Second strong horizontal frame reaches BREAKOUT_THRESHOLD (24): switches to Horizontal
+        now = now + Duration::from_millis(15);
+        let (fx, fy) = lock.filter(12, 1, true, true, now, &mut acc);
+        assert_eq!((fx, fy), (12, 0));
+        assert_eq!(lock.axis, LockedScrollAxis::Horizontal);
+        assert_eq!(acc.remainder_y, 0);
+
+        // Subsequent horizontal frames stay locked Horizontal
+        now = now + Duration::from_millis(15);
+        let (fx, fy) = lock.filter(10, 3, true, true, now, &mut acc);
+        assert_eq!((fx, fy), (10, 0));
+        assert_eq!(lock.axis, LockedScrollAxis::Horizontal);
+    }
+
+    #[cfg(not(feature = "_no_usb"))]
+    #[test]
+    fn test_set_pointing_mode_resets_accumulator_on_change_and_preserves_on_same() {
+        use rmk_types::action::KeyAction;
+        use rmk_types::connection::UsbState;
+
+        use crate::channel::USB_REPORT_CHANNEL;
+        use crate::config::{BehaviorConfig, PositionalConfig};
+        use crate::event::{AxisEvent, AxisValType};
+        use crate::keymap::KeymapData;
+
+        crate::test_support::reset_connection_status();
+        #[cfg(feature = "_ble")]
+        crate::ble::sleep::SLEEPING_STATE.store(false, core::sync::atomic::Ordering::Release);
+        crate::state::set_usb_state(UsbState::Configured);
+        USB_REPORT_CHANNEL.clear();
+
+        let mut data = KeymapData::<1, 1, 1>::new([[[KeyAction::No]]]);
+        let mut behavior = BehaviorConfig::default();
+        let positional = PositionalConfig::<1, 1>::default();
+        let keymap = block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        let mut processor = PointingProcessor::new(&keymap, PointingProcessorConfig::default());
+
+        let motion = |x, y| PointingEvent {
+            device_id: 0,
+            axes: [
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::X, value: x },
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::Y, value: y },
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::Z, value: 0 },
+            ],
+        };
+
+        let scroll_mode = PointingMode::Scroll(ScrollConfig::default().with_axis_lock(true));
+        let sniper_mode = PointingMode::Sniper(SniperConfig::default());
+
+        block_on(async {
+            processor.set_pointing_mode(scroll_mode);
+            // Sub-threshold scroll builds remainder_y = 6 and locks Vertical
+            processor.on_pointing_event(motion(0, 6)).await;
+            assert_eq!(processor.accumulator.remainder_y, 6);
+            assert_eq!(processor.scroll_axis_lock.axis, LockedScrollAxis::Vertical);
+            assert!(USB_REPORT_CHANNEL.try_receive().is_err());
+
+            // Re-setting the exact same mode must NOT wipe fractional remainder or lock
+            processor.set_pointing_mode(scroll_mode);
+            assert_eq!(processor.accumulator.remainder_y, 6);
+            assert_eq!(processor.scroll_axis_lock.axis, LockedScrollAxis::Vertical);
+
+            // Switching to Sniper mode must reset both accumulator and scroll_axis_lock
+            processor.set_pointing_mode(sniper_mode);
+            assert_eq!(processor.accumulator.remainder_x, 0);
+            assert_eq!(processor.accumulator.remainder_y, 0);
+            assert_eq!(processor.scroll_axis_lock.axis, LockedScrollAxis::None);
+
+            // Sub-threshold Sniper motion (0, 2) with divisor=4 must NOT emit a report
+            // (would have emitted y=2 if old remainder_y=6 had leaked!)
+            processor.on_pointing_event(motion(0, 2)).await;
+            assert!(USB_REPORT_CHANNEL.try_receive().is_err());
+            assert_eq!(processor.accumulator.remainder_y, 2);
+
+            // Switching to Caret resets Sniper remainder as well
+            processor.set_pointing_mode(PointingMode::Caret(CaretConfig::default()));
+            assert_eq!(processor.accumulator.remainder_x, 0);
+            assert_eq!(processor.accumulator.remainder_y, 0);
+        });
+    }
+
+    #[cfg(not(feature = "_no_usb"))]
+    #[test]
+    fn test_scroll_axis_lock_legacy_vs_locked_processor_reports() {
+        use rmk_types::action::KeyAction;
+        use rmk_types::connection::UsbState;
+
+        use crate::channel::USB_REPORT_CHANNEL;
+        use crate::config::{BehaviorConfig, PositionalConfig};
+        use crate::event::{AxisEvent, AxisValType};
+        use crate::keymap::KeymapData;
+
+        crate::test_support::reset_connection_status();
+        #[cfg(feature = "_ble")]
+        crate::ble::sleep::SLEEPING_STATE.store(false, core::sync::atomic::Ordering::Release);
+        crate::state::set_usb_state(UsbState::Configured);
+        USB_REPORT_CHANNEL.clear();
+
+        let mut data = KeymapData::<1, 1, 1>::new([[[KeyAction::No]]]);
+        let mut behavior = BehaviorConfig::default();
+        let positional = PositionalConfig::<1, 1>::default();
+        let keymap = block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        let mut processor = PointingProcessor::new(&keymap, PointingProcessorConfig::default());
+
+        let motion = |x, y| PointingEvent {
+            device_id: 0,
+            axes: [
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::X, value: x },
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::Y, value: y },
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::Z, value: 0 },
+            ],
+        };
+
+        block_on(async {
+            // Legacy axis_lock = false emits simultaneous wheel and pan on diagonal roll
+            processor.set_pointing_mode(PointingMode::Scroll(ScrollConfig::default()));
+            processor.on_pointing_event(motion(16, 16)).await;
+            let Report::MouseReport(report) = USB_REPORT_CHANNEL.try_receive().unwrap() else {
+                panic!("expected MouseReport");
+            };
+            assert_eq!(report.wheel, -2);
+            assert_eq!(report.pan, 2);
+
+            // With axis_lock = true, minor X drift during vertical scroll is suppressed
+            processor.set_pointing_mode(PointingMode::Scroll(ScrollConfig::default().with_axis_lock(true)));
+            for _ in 0..4 {
+                processor.on_pointing_event(motion(3, 8)).await;
+                let Report::MouseReport(report) = USB_REPORT_CHANNEL.try_receive().unwrap() else {
+                    panic!("expected MouseReport");
+                };
+                assert_eq!(report.wheel, -1);
+                assert_eq!(report.pan, 0);
+            }
+            assert_eq!(processor.accumulator.remainder_x, 0);
+        });
+    }
+
+    #[cfg(not(feature = "_no_usb"))]
+    #[test]
+    fn test_sniper_mode_fractional_accumulation_and_division() {
+        use rmk_types::action::KeyAction;
+        use rmk_types::connection::UsbState;
+
+        use crate::channel::USB_REPORT_CHANNEL;
+        use crate::config::{BehaviorConfig, PositionalConfig};
+        use crate::event::{AxisEvent, AxisValType};
+        use crate::keymap::KeymapData;
+
+        crate::test_support::reset_connection_status();
+        #[cfg(feature = "_ble")]
+        crate::ble::sleep::SLEEPING_STATE.store(false, core::sync::atomic::Ordering::Release);
+        crate::state::set_usb_state(UsbState::Configured);
+        USB_REPORT_CHANNEL.clear();
+
+        let mut data = KeymapData::<1, 1, 1>::new([[[KeyAction::No]]]);
+        let mut behavior = BehaviorConfig::default();
+        let positional = PositionalConfig::<1, 1>::default();
+        let keymap = block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        let mut processor = PointingProcessor::new(&keymap, PointingProcessorConfig::default());
+        processor.set_pointing_mode(PointingMode::Sniper(SniperConfig {
+            multiplier: 1,
+            divisor: 4,
+            invert_x: false,
+            invert_y: true,
+        }));
+
+        let motion = |x, y| PointingEvent {
+            device_id: 0,
+            axes: [
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::X, value: x },
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::Y, value: y },
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::Z, value: 0 },
+            ],
+        };
+
+        block_on(async {
+            // Sub-divisor motion accumulates silently
+            processor.on_pointing_event(motion(2, 2)).await;
+            assert!(USB_REPORT_CHANNEL.try_receive().is_err());
+            assert_eq!(processor.accumulator.remainder_x, 2);
+            assert_eq!(processor.accumulator.remainder_y, 2);
+
+            // Second sample crosses divisor=4: (5/4 = 1 r1), invert_y flips Y to -1
+            processor.on_pointing_event(motion(3, 3)).await;
+            let Report::MouseReport(report) = USB_REPORT_CHANNEL.try_receive().unwrap() else {
+                panic!("expected MouseReport");
+            };
+            assert_eq!((report.x, report.y, report.wheel, report.pan), (1, -1, 0, 0));
+            assert_eq!(processor.accumulator.remainder_x, 1);
+            assert_eq!(processor.accumulator.remainder_y, 1);
+
+            // Reverse X with remainder: (1 + -5)/4 = -1 r0; Y: (1 + 3)/4 = 1 r0 -> inverted -1
+            processor.on_pointing_event(motion(-5, 3)).await;
+            let Report::MouseReport(report) = USB_REPORT_CHANNEL.try_receive().unwrap() else {
+                panic!("expected MouseReport");
+            };
+            assert_eq!((report.x, report.y), (-1, -1));
+            assert_eq!(processor.accumulator.remainder_x, 0);
+            assert_eq!(processor.accumulator.remainder_y, 0);
+        });
+    }
+
+    #[cfg(not(feature = "_no_usb"))]
+    #[test]
+    fn test_caret_mode_preserves_held_modifiers_and_keys() {
+        use embassy_futures::select::{Either, select};
+        use rmk_types::connection::UsbState;
+
+        use crate::channel::USB_REPORT_CHANNEL;
+        use crate::config::{BehaviorConfig, PositionalConfig};
+        use crate::core_traits::Runnable;
+        use crate::event::{AxisEvent, AxisValType, KeyboardEvent, publish_event_async};
+        use crate::hid::KeyboardReport;
+        use crate::keyboard::Keyboard;
+        use crate::keymap::KeymapData;
+
+        crate::test_support::reset_connection_status();
+        #[cfg(feature = "_ble")]
+        crate::ble::sleep::SLEEPING_STATE.store(false, core::sync::atomic::Ordering::Release);
+        crate::state::set_usb_state(UsbState::Configured);
+        USB_REPORT_CHANNEL.clear();
+        gesture::SHORTCUTS.clear();
+
+        let mut data = KeymapData::<1, 3, 1>::new([[[
+            crate::k!(LShift),
+            crate::k!(LCtrl),
+            crate::k!(A),
+        ]]]);
+        let mut behavior = BehaviorConfig::default();
+        let positional = PositionalConfig::<1, 3>::default();
+        let keymap = block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        let mut keyboard = Keyboard::new(&keymap);
+        let mut processor = PointingProcessor::new(&keymap, PointingProcessorConfig::default());
+        processor.set_pointing_mode(PointingMode::Caret(CaretConfig::default()));
+
+        let motion = |x, y| PointingEvent {
+            device_id: 0,
+            axes: [
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::X, value: x },
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::Y, value: y },
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::Z, value: 0 },
+            ],
+        };
+
+        let result = block_on(select(keyboard.run(), async {
+            // Hold LShift (0x02), LCtrl (0x01), and A
+            publish_event_async(KeyboardEvent::key(0, 0, true)).await;
+            publish_event_async(KeyboardEvent::key(0, 1, true)).await;
+            publish_event_async(KeyboardEvent::key(0, 2, true)).await;
+            for _ in 0..3 {
+                let _ = embassy_time::with_timeout(
+                    Duration::from_millis(100),
+                    USB_REPORT_CHANNEL.receive(),
+                )
+                .await
+                .expect("expected initial held key report");
+            }
+            assert!(USB_REPORT_CHANNEL.try_receive().is_err());
+
+            // Single Caret tap right: must preserve LCtrl | LShift (0x03) and held A
+            processor.on_pointing_event(motion(150, 0)).await;
+            let press = embassy_time::with_timeout(
+                Duration::from_millis(100),
+                USB_REPORT_CHANNEL.receive(),
+            )
+            .await
+            .expect("expected caret press report");
+            let release = embassy_time::with_timeout(
+                Duration::from_millis(100),
+                USB_REPORT_CHANNEL.receive(),
+            )
+            .await
+            .expect("expected caret release report");
+            let Report::KeyboardReport(KeyboardReport {
+                modifier: press_mod,
+                keycodes: press_keys,
+                ..
+            }) = press
+            else {
+                panic!("expected KeyboardReport for caret press");
+            };
+            let Report::KeyboardReport(KeyboardReport {
+                modifier: release_mod,
+                keycodes: release_keys,
+                ..
+            }) = release
+            else {
+                panic!("expected KeyboardReport for caret release");
+            };
+            assert_eq!(press_mod, 0x03);
+            assert_eq!(press_keys, [HidKeyCode::A as u8, HidKeyCode::Right as u8, 0, 0, 0, 0]);
+            assert_eq!(release_mod, 0x03);
+            assert_eq!(release_keys, [HidKeyCode::A as u8, 0, 0, 0, 0, 0]);
+
+            // Multi-tap Caret burst down (250 > 2*100 threshold -> 2 taps)
+            processor.on_pointing_event(motion(0, 250)).await;
+            for _ in 0..2 {
+                let press = embassy_time::with_timeout(
+                    Duration::from_millis(100),
+                    USB_REPORT_CHANNEL.receive(),
+                )
+                .await
+                .expect("expected burst caret press");
+                let release = embassy_time::with_timeout(
+                    Duration::from_millis(100),
+                    USB_REPORT_CHANNEL.receive(),
+                )
+                .await
+                .expect("expected burst caret release");
+                let Report::KeyboardReport(press) = press else {
+                    panic!("expected KeyboardReport");
+                };
+                let Report::KeyboardReport(release) = release else {
+                    panic!("expected KeyboardReport");
+                };
+                assert_eq!(press.modifier, 0x03);
+                assert_eq!(press.keycodes, [HidKeyCode::A as u8, HidKeyCode::Down as u8, 0, 0, 0, 0]);
+                assert_eq!(release.modifier, 0x03);
+                assert_eq!(release.keycodes, [HidKeyCode::A as u8, 0, 0, 0, 0, 0]);
+            }
+            assert!(USB_REPORT_CHANNEL.try_receive().is_err());
+        }));
+        assert!(matches!(result, Either::Second(())));
     }
 }

@@ -97,7 +97,7 @@ def generate():
         'version': 1,
         'uid': int.from_bytes(b'CoreXPR1', 'little'),
         'layout': layout,
-        'encoder_layout': [copy.deepcopy(encoder) if i < 7 else [['KC_NO','KC_NO'],['KC_NO','KC_NO']] for i in range(len(NAMES))],
+        'encoder_layout': [copy.deepcopy(encoder) if i < 7 else [['KC_TRNS','KC_TRNS'],['KC_TRNS','KC_TRNS']] for i in range(len(NAMES))],
         'layout_options': 0,
         'vial_protocol': 6,
         'via_protocol': 9,

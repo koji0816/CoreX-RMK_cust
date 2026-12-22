@@ -133,7 +133,7 @@ _ _ _ _ _ _ No
 _ _ _ _ _ _ _
 _ _ _ _ _ _ No
 """
-encoders = [["No", "No"], ["No", "No"]]
+encoders = [["_", "_"], ["_", "_"]]
 [[keymap.layer]]
 name = "Custom 8"
 keys = """
@@ -147,7 +147,7 @@ _ _ _ _ _ _ No
 _ _ _ _ _ _ _
 _ _ _ _ _ _ No
 """
-encoders = [["No", "No"], ["No", "No"]]
+encoders = [["_", "_"], ["_", "_"]]
 [[keymap.layer]]
 name = "Custom 9"
 keys = """
@@ -161,7 +161,7 @@ _ _ _ _ _ _ No
 _ _ _ _ _ _ _
 _ _ _ _ _ _ No
 """
-encoders = [["No", "No"], ["No", "No"]]
+encoders = [["_", "_"], ["_", "_"]]
 [behavior.morse]
 hold_timeout = "200ms"
 permissive_hold = true

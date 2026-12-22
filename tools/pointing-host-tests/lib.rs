@@ -58,7 +58,7 @@ mod ports {
     use rmk::types::keycode::{HidKeyCode, KeyCode};
 
     struct Fixture {
-        data: KeymapData<8, 7, 7>,
+        data: KeymapData<8, 7, 9>,
         behavior: BehaviorConfig,
         positions: PositionalConfig<8, 7>,
     }
@@ -68,9 +68,11 @@ mod ports {
             rmk::test_support::reset_connection_status();
             rmk::state::set_usb_state(UsbState::Configured);
             USB_REPORT_CHANNEL.clear();
-            let mut keys = [[[KeyAction::No; 7]; 8]; 7];
+            let mut keys = [[[KeyAction::No; 7]; 8]; 9];
             keys[0][0][0] = KeyAction::Single(Action::LayerOn(3));
             keys[0][0][1] = KeyAction::Single(Action::User(28));
+            keys[0][0][2] = KeyAction::Single(Action::LayerOn(7));
+            keys[0][0][3] = KeyAction::Single(Action::LayerOn(8));
             keys[0][0][6] = KeyAction::Single(Action::User(8)); // cursor 1/5
             keys[0][3][6] = KeyAction::Single(Action::User(15)); // scroll 1/20
             keys[0][1][6] = KeyAction::Single(Action::User(27)); // AML off
@@ -301,8 +303,12 @@ mod ports {
             for (user, wheel, pan) in [(28,-1,1),(29,-1,-1),(30,1,1),(31,1,-1)] {
                 setting(&keymap, 4, user).await;
                 for port in [0,1] {
-                    motion(&mut controller, port, 20, 20).await;
-                    assert_eq!(mouse(), (0,0,wheel,pan));
+                    motion(&mut controller, port, 0, 20).await;
+                    assert_eq!(mouse(), (0,0,wheel,0));
+                    Timer::after(Duration::from_millis(400)).await;
+                    motion(&mut controller, port, 20, 0).await;
+                    assert_eq!(mouse(), (0,0,0,pan));
+                    Timer::after(Duration::from_millis(400)).await;
                 }
             }
             keyboard.process_inner(KeyboardEvent::key(0,0,false)).await;
@@ -403,7 +409,7 @@ mod ports {
     #[cfg(feature = "ydx-port1")]
     fn trackpoint_blank_settings_use_defaults_without_rewriting_saved_values() {
         let mut fixture = Fixture::new();
-        fixture.data = KeymapData::new([[[KeyAction::No; 7]; 8]; 7]);
+        fixture.data = KeymapData::new([[[KeyAction::No; 7]; 8]; 9]);
         let keymap = fixture.keymap();
         assert_eq!(crate::tuning::read_device(&keymap, 1), crate::tuning_values::Tuning::default());
         assert_eq!(keymap.action_at_pos(0, 4, 6), KeyAction::No);
@@ -557,7 +563,7 @@ mod ports {
         let mut fixture=Fixture::new();let keymap=fixture.keymap();let mut keyboard=Keyboard::new(&keymap);
         block_on(keyboard.process_inner(KeyboardEvent::key(1,0,true)));USB_REPORT_CHANNEL.clear();
         let mut processor=PointingProcessor::new(&keymap,PointingProcessorConfig{device_id:1,..Default::default()});
-        processor.set_pointing_mode(PointingMode::Scroll(ScrollConfig{multiplier_x:1,divisor_x:1,multiplier_y:1,divisor_y:1,invert_x:false,invert_y:false}));
+        processor.set_pointing_mode(PointingMode::Scroll(ScrollConfig{multiplier_x:1,divisor_x:1,multiplier_y:1,divisor_y:1,invert_x:false,invert_y:false,..Default::default()}));
         let mut scroll=super::p8_scroll::Scroll::default();let mut tap=super::p8_tap::Taps::default();tap.restart(true);
         let frame=|delta:u16,count:u8|{
             let mut raw=[0;36];for i in 0..3{raw[16+i*8..20+i*8].fill(255);}
@@ -596,6 +602,131 @@ mod ports {
             select(service.run_session(&mut request,&mut reply),rmk::test_support::drain_flash_channel()).await;
             assert_eq!(&reply.0[..6],&[8,0x43,0x50,1,2,9]);
             for i in 0..9 {assert_eq!(&reply.0[8+i*2..10+i*2],&values[i].to_be_bytes());}
+        });
+    }
+
+    #[test]
+    fn cursor_velocity_acceleration_ramps_fast_flicks_over_vial_base_gain() {
+        let mut fixture = Fixture::new();
+        let keymap = fixture.keymap();
+        let mut controller = PointingModeController::<2>::new(&keymap);
+        block_on(async {
+            // Fine aiming at Vial 1/5 gain stays exact 1.0x.
+            motion(&mut controller, 0, 5, 0).await;
+            assert_eq!(mouse(), (-1, 0, 0, 0));
+            // Fast flick hits 2.125x cap: 80 * 1 * 136 / 320 = 34.
+            motion(&mut controller, 0, 80, 0).await;
+            assert_eq!(mouse(), (-34, 0, 0, 0));
+            // Raising Vial base sensitivity to 4/5 (User11) scales the curve proportionally.
+            cursor_setting(&keymap, 11).await;
+            motion(&mut controller, 0, 80, 0).await;
+            assert_eq!(mouse(), (-136, 0, 0, 0));
+            no_report();
+        });
+    }
+
+    #[test]
+    fn layer_3_scroll_axis_lock_suppresses_minor_cross_axis_drift() {
+        let mut fixture = Fixture::new();
+        let keymap = fixture.keymap();
+        let mut keyboard = Keyboard::new(&keymap);
+        let mut controller = PointingModeController::<2>::new(&keymap);
+        block_on(async {
+            keyboard.process_inner(KeyboardEvent::key(0, 0, true)).await;
+            assert_eq!(keymap.active_layer(), 3);
+            USB_REPORT_CHANNEL.clear();
+            // 20 frames of (1, 5) total 20 counts of minor X drift across 100 counts of Y;
+            // axis lock must emit 5 clean vertical wheel ticks with zero horizontal pan.
+            for _ in 0..5 {
+                for _ in 0..4 {
+                    motion(&mut controller, 0, 1, 5).await;
+                }
+                assert_eq!(mouse(), (0, 0, -1, 0));
+            }
+            no_report();
+        });
+    }
+
+    #[test]
+    fn layer_7_sniper_mode_divides_linear_cursor_motion_and_restores_cursor() {
+        let mut fixture = Fixture::new();
+        let keymap = fixture.keymap();
+        let mut keyboard = Keyboard::new(&keymap);
+        let mut controller = PointingModeController::<2>::new(&keymap);
+        block_on(async {
+            keyboard.process_inner(KeyboardEvent::key(0, 2, true)).await;
+            assert_eq!(keymap.active_layer(), 7);
+            USB_REPORT_CHANNEL.clear();
+            // At Vial 1/5 gain and Sniper divisor 3: three 5-count ticks emit 1 cursor step.
+            motion(&mut controller, 0, 5, 0).await;
+            motion(&mut controller, 0, 5, 0).await;
+            no_report();
+            motion(&mut controller, 0, 5, 0).await;
+            assert_eq!(mouse(), (-1, 0, 0, 0));
+            // Sniper stays strictly linear (no fast-flick boost): 75 * (1/5) / 3 = 5.
+            motion(&mut controller, 0, 75, 0).await;
+            assert_eq!(mouse(), (-5, 0, 0, 0));
+            // Leave a fractional Sniper remainder, then exit Layer 7 -> must not leak into Cursor.
+            motion(&mut controller, 0, 10, 0).await;
+            no_report();
+            keyboard.process_inner(KeyboardEvent::key(0, 2, false)).await;
+            assert_eq!(keymap.active_layer(), 0);
+            USB_REPORT_CHANNEL.clear();
+            motion(&mut controller, 0, 5, 0).await;
+            assert_eq!(mouse(), (-1, 0, 0, 0));
+            no_report();
+        });
+    }
+
+    #[test]
+    fn layer_8_caret_mode_emits_arrow_keys_matching_cursor_orientation() {
+        let mut fixture = Fixture::new();
+        let keymap = fixture.keymap();
+        let mut keyboard = Keyboard::new(&keymap);
+        let mut controller = PointingModeController::<2>::new(&keymap);
+        block_on(async {
+            keyboard.process_inner(KeyboardEvent::key(0, 3, true)).await;
+            assert_eq!(keymap.active_layer(), 8);
+            // Use 21 then -22 on each axis so the +1 remainder left by the first tap
+            // (21 - 20 = +1) is exceeded in the opposite direction (+1 - 22 = -21, |-21| > 20).
+            for (dx, dy, expected) in [
+                (0, 21, HidKeyCode::Up),
+                (0, -22, HidKeyCode::Down),
+                (21, 0, HidKeyCode::Left),
+                (-22, 0, HidKeyCode::Right),
+            ] {
+                USB_REPORT_CHANNEL.clear();
+                motion(&mut controller, 0, dx, dy).await;
+                let mut reports = Vec::new();
+                while let Ok(report) = USB_REPORT_CHANNEL.try_receive() {
+                    reports.push(report);
+                }
+                if reports.is_empty() {
+                    select(keyboard.run(), Timer::after(Duration::from_millis(50))).await;
+                    while let Ok(report) = USB_REPORT_CHANNEL.try_receive() {
+                        reports.push(report);
+                    }
+                }
+                let mut saw_press = false;
+                let mut saw_release = false;
+                for report in reports {
+                    let Report::KeyboardReport(report) = report else {
+                        panic!("caret mode leaked non-keyboard report");
+                    };
+                    if report.keycodes.contains(&(expected as u8)) {
+                        saw_press = true;
+                    } else if report.keycodes.iter().all(|key| *key == 0) {
+                        saw_release = true;
+                    }
+                }
+                assert!(saw_press && saw_release, "missing caret tap for {expected:?}");
+            }
+            keyboard.process_inner(KeyboardEvent::key(0, 3, false)).await;
+            assert_eq!(keymap.active_layer(), 0);
+            USB_REPORT_CHANNEL.clear();
+            motion(&mut controller, 0, 5, 0).await;
+            assert_eq!(mouse(), (-1, 0, 0, 0));
+            no_report();
         });
     }
 

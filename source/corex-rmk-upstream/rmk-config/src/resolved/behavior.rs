@@ -25,6 +25,7 @@ pub struct AutoMouseLayer {
     pub prior_idle_time_ms: Option<u64>,
     pub keep_on_modifier: bool,
     pub ignore_higher_layer: bool,
+    pub ignore_encoder: bool,
 }
 
 /// Default idle timeout (in milliseconds) for [`AutoMouseLayer`] when not specified in `keyboard.toml`.
@@ -262,6 +263,7 @@ impl crate::KeyboardTomlConfig {
                 prior_idle_time_ms: a.prior_idle_time.map(|t| t.0),
                 keep_on_modifier: a.keep_on_modifier.unwrap_or(false),
                 ignore_higher_layer: a.ignore_higher_layer.unwrap_or(false),
+                ignore_encoder: a.ignore_encoder.unwrap_or(false),
             })
             .collect();
 
@@ -428,6 +430,7 @@ target_layer = 2
         assert_eq!(aml.prior_idle_time_ms, None);
         assert!(!aml.keep_on_modifier);
         assert!(!aml.ignore_higher_layer);
+        assert!(!aml.ignore_encoder);
     }
 
     #[test]
@@ -460,6 +463,7 @@ post_click_timeout = "250ms"
 prior_idle_time = "200ms"
 keep_on_modifier = true
 ignore_higher_layer = true
+ignore_encoder = true
 "#;
         let behavior = parse_with_auto_calc(toml).behavior().unwrap();
         let aml = &behavior.auto_mouse_layer[0];
@@ -468,6 +472,7 @@ ignore_higher_layer = true
         assert_eq!(aml.prior_idle_time_ms, Some(200));
         assert!(aml.keep_on_modifier);
         assert!(aml.ignore_higher_layer);
+        assert!(aml.ignore_encoder);
     }
 
     #[test]

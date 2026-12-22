@@ -196,6 +196,19 @@ impl crate::KeyboardTomlConfig {
             event.subs += pointing_devices;
         }
 
+        // AutoMouseLayerRunner subscribes to SleepStateEvent so AML-owned layers
+        // are released on sleep even in `stay_until_mouse_key` mode.
+        let has_auto_mouse_layer = self
+            .behavior
+            .as_ref()
+            .and_then(|b| b.auto_mouse_layer.as_ref())
+            .is_some_and(|entries| !entries.is_empty());
+        if has_auto_mouse_layer
+            && let Some(event) = events.iter_mut().find(|event| event.name == "sleep_state")
+        {
+            event.subs += 1;
+        }
+
         // Every link subscribes to the outgoing queue, so a central needs one
         // slot per split peripheral on top of its link toward the dongle.
         if active_features.contains(&"custom_message")
@@ -731,6 +744,7 @@ post_click_timeout = \"250ms\"
 prior_idle_time = \"200ms\"
 keep_on_modifier = true
 ignore_higher_layer = true
+ignore_encoder = true
 ";
         assert!(parse(toml).build_constants(&[]).is_ok());
     }
@@ -743,6 +757,33 @@ target_layer = 2
 ignore_higher_layer = true
 ";
         assert!(parse(toml).build_constants(&[]).is_ok());
+    }
+
+    #[test]
+    fn ignore_encoder_alone_does_not_require_action_subs() {
+        let toml = "\
+[[behavior.auto_mouse_layer]]
+target_layer = 2
+ignore_encoder = true
+";
+        assert!(parse(toml).build_constants(&[]).is_ok());
+    }
+
+    #[test]
+    fn auto_mouse_layer_reserves_a_sleep_state_subscriber() {
+        let sleep_subs = |toml: &str| {
+            parse(toml)
+                .build_constants(&[])
+                .unwrap()
+                .events
+                .into_iter()
+                .find(|event| event.name == "sleep_state")
+                .unwrap()
+                .subs
+        };
+        let base = sleep_subs("");
+        let with_aml = sleep_subs("[[behavior.auto_mouse_layer]]\ntarget_layer = 2\n");
+        assert_eq!(with_aml, base + 1);
     }
 
     #[test]

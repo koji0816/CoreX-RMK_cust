@@ -33,12 +33,13 @@ use crate::config::AutoMouseLayerConfig;
 use crate::core_traits::Runnable;
 use crate::event::{
     ActionEvent, Axis, AxisValType, EventSubscriber, KeyboardEventPos, LayerChangeEvent, PointingEvent,
-    SubscribableEvent,
+    SleepStateEvent, SubscribableEvent,
 };
 use crate::keymap::KeyMap;
 use crate::processor::Processor;
 
 static AUTO_MOUSE_LAYER_ENABLED: AtomicBool = AtomicBool::new(true);
+static AUTO_MOUSE_LAYER_SUPPRESSED: AtomicBool = AtomicBool::new(false);
 static AUTO_MOUSE_LAYER_CONTROL_CHANGED: Signal<crate::RawMutex, ()> = Signal::new();
 
 /// Enable or disable automatic mouse-layer switching for all pointing devices.
@@ -57,19 +58,28 @@ pub fn set_auto_mouse_layer_enabled(enabled: bool) {
     }
 }
 
+/// Temporarily suppress automatic mouse-layer activation and motion-driven
+/// deadline extension (e.g. while a trackball gesture hold is active).
+///
+/// Defaults to `false`. While `true`, incoming [`PointingEvent`]s are ignored
+/// without deactivating any already-active auto mouse layer.
+pub fn set_auto_mouse_layer_suppressed(suppressed: bool) {
+    AUTO_MOUSE_LAYER_SUPPRESSED.store(suppressed, Ordering::Release);
+}
+
 /// [`Runnable`] for the auto mouse layer task.
 ///
-/// Always subscribes to [`PointingEvent`] and [`LayerChangeEvent`]; additionally subscribes
-/// to [`ActionEvent`] only when an entry sets an action-driven option (`deactivate_on_key`,
-/// `reset_timeout_on_key`, `stay_until_mouse_key`, `post_click_timeout`, `prior_idle_time`,
-/// or `keep_on_modifier`), so `[event.action].subs` (default `0`) only needs to be raised
-/// to `1` when opting into those options.
+/// Always subscribes to [`PointingEvent`], [`LayerChangeEvent`], and [`SleepStateEvent`];
+/// additionally subscribes to [`ActionEvent`] only when an entry sets an action-driven
+/// option (`deactivate_on_key`, `reset_timeout_on_key`, `stay_until_mouse_key`,
+/// `post_click_timeout`, `prior_idle_time`, or `keep_on_modifier`), so `[event.action].subs`
+/// (default `0`) only needs to be raised to `1` when opting into those options.
 /// If those options are set while `[event.action].subs` resolves to `0`, startup panics; raise
 /// it via a `keyboard.toml` pointed to by `KEYBOARD_TOML_PATH`.
 /// Construct with [`AutoMouseLayerRunner::new`] and pass to `run_all!`. If the keymap has no
 /// auto mouse layer configured (or every entry's layer is out of range), [`Runnable::run`] parks
 /// forever on [`core::future::pending`] so it can sit alongside the other tasks without doing anything.
-#[processor(subscribe = [PointingEvent, LayerChangeEvent])]
+#[processor(subscribe = [PointingEvent, LayerChangeEvent, SleepStateEvent])]
 #[::rmk::macros::runnable_generated]
 pub struct AutoMouseLayerRunner<'a, 'k> {
     keymap: &'a KeyMap<'k>,
@@ -135,7 +145,10 @@ impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
     async fn on_pointing_event(&mut self, event: PointingEvent) {
         // Check the latest setting even when a motion event was already queued
         // before the control wake. No await occurs between this and activation.
-        if !AUTO_MOUSE_LAYER_ENABLED.load(Ordering::Acquire) {
+        if !AUTO_MOUSE_LAYER_ENABLED.load(Ordering::Acquire)
+            || AUTO_MOUSE_LAYER_SUPPRESSED.load(Ordering::Acquire)
+            || crate::input_device::pointing::gesture::is_active()
+        {
             return;
         }
         let Some(idx) = match_entry(&self.entries, event.device_id) else {
@@ -176,6 +189,12 @@ impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
                     entry.config.target_layer, top
                 );
             }
+        }
+    }
+
+    async fn on_sleep_state_event(&mut self, SleepStateEvent(sleeping): SleepStateEvent) {
+        if sleeping {
+            self.release_owned_layers();
         }
     }
 
@@ -261,8 +280,13 @@ struct EntryState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KeyClass {
-    /// Mouse HID key (`MouseBtn1..8`, `MouseUp..`, `MouseWheel*`, `MouseAccel*`).
-    Mouse,
+    /// Actual mouse button (`MouseBtn1..=MouseBtn8`). Tracks `held.mouse`, marks `clicked`,
+    /// suspends deadline while held, and arms `post_click_timeout` on release.
+    MouseClick,
+    /// Mouse wheel/scroll or non-button mouse HID key (`MouseWheelUp..=MouseWheelRight`,
+    /// `MouseUp..=MouseRight`, `MouseAccel0..=MouseAccel2`). Keeps AML active without
+    /// marking `clicked`, entering `held.mouse`, or stamping `last_typing_key_at`.
+    MouseWheel,
     /// Modifier exempted by `keep_on_modifier` (`HidKeyCode::is_modifier()`,
     /// `Action::Modifier(_)`, `Action::OneShotModifier(_)`).
     KeepModifier,
@@ -270,6 +294,9 @@ enum KeyClass {
     ExtraKey,
     /// Unclassifiable action (layer switches, macros, Again/Repeat, GraveEscape, User, etc.).
     Unclassifiable,
+    /// Ignored non-click encoder event (`ignore_encoder == true`). Leaves AML untouched
+    /// and never updates `last_typing_key_at`.
+    Ignored,
     /// Typing / non-mouse key. Updates `last_typing_key_at` and deactivates when `deactivate_on_key`.
     NonMouse,
 }
@@ -496,6 +523,11 @@ fn pointing_step(
     }
 }
 
+/// Returns `true` for actual mouse button HID keycodes (`MouseBtn1..=MouseBtn8`).
+fn is_mouse_button(hid: HidKeyCode) -> bool {
+    HidKeyCode::MouseBtn1 <= hid && hid <= HidKeyCode::MouseBtn8
+}
+
 /// Classify a resolved [`Action`] for a given [`AutoMouseLayerConfig`].
 ///
 /// Actions that emit no single keycode/modifier set (layer switches, macros,
@@ -507,14 +539,17 @@ fn classify_action(cfg: &AutoMouseLayerConfig, action: Action) -> KeyClass {
         // so a repeated mouse key is not misclassified as non-mouse.
         Action::Key(KeyCode::Hid(HidKeyCode::Again)) => KeyClass::Unclassifiable,
         Action::Key(kc) => match kc {
-            KeyCode::Hid(hid) if hid.is_mouse_key() => KeyClass::Mouse,
+            KeyCode::Hid(hid) if is_mouse_button(hid) => KeyClass::MouseClick,
+            KeyCode::Hid(hid) if hid.is_mouse_key() => KeyClass::MouseWheel,
             KeyCode::Hid(hid) if cfg.keep_on_modifier && hid.is_modifier() => KeyClass::KeepModifier,
             _ if cfg.extra_mouse_keys.contains(&kc) => KeyClass::ExtraKey,
             _ => KeyClass::NonMouse,
         },
         Action::KeyWithModifier(hid, _) | Action::OneShotKey(hid) => {
-            if hid.is_mouse_key() {
-                KeyClass::Mouse
+            if is_mouse_button(hid) {
+                KeyClass::MouseClick
+            } else if hid.is_mouse_key() {
+                KeyClass::MouseWheel
             } else if cfg.keep_on_modifier && hid.is_modifier() {
                 KeyClass::KeepModifier
             } else if cfg.extra_mouse_keys.contains(&KeyCode::Hid(hid)) {
@@ -555,10 +590,24 @@ fn classify_action(cfg: &AutoMouseLayerConfig, action: Action) -> KeyClass {
     }
 }
 
+/// Classify a resolved [`ActionEvent`] taking [`AutoMouseLayerConfig::ignore_encoder`] into account.
+fn classify_event(cfg: &AutoMouseLayerConfig, pos: KeyboardEventPos, action: Action) -> KeyClass {
+    let class = classify_action(cfg, action);
+    if cfg.ignore_encoder && matches!(pos, KeyboardEventPos::RotaryEncoder(_)) {
+        match class {
+            KeyClass::MouseClick => KeyClass::MouseClick,
+            KeyClass::MouseWheel => KeyClass::MouseWheel,
+            _ => KeyClass::Ignored,
+        }
+    } else {
+        class
+    }
+}
+
 /// Handle a key press or release [`ActionEvent`] across all entries:
 /// - Records `last_typing_key_at` on `NonMouse` presses even when inactive (for `prior_idle_time`).
 /// - Deactivates entries with `deactivate_on_key` on `NonMouse` presses.
-/// - Tracks held mouse keys and exempted modifiers across press/release so drags and
+/// - Tracks held mouse buttons and exempted modifiers across press/release so drags and
 ///   modifier-assisted clicks never expire mid-operation, arming `post_click_timeout`
 ///   (or fallback `timeout`) once released.
 ///
@@ -578,7 +627,7 @@ fn action_step(
         let mut any_keep_mod = false;
 
         for i in 0..entries.len() {
-            match classify_action(&entries[i].config, action) {
+            match classify_event(&entries[i].config, pos, action) {
                 KeyClass::NonMouse => {
                     entries[i].last_typing_key_at = Some(now);
                     if entries[i].self_activated {
@@ -600,7 +649,7 @@ fn action_step(
                         }
                     }
                 }
-                KeyClass::Mouse => {
+                KeyClass::MouseClick => {
                     any_mouse = true;
                     if entries[i].self_activated {
                         entries[i].clicked = true;
@@ -612,6 +661,16 @@ fn action_step(
                             let timeout = entries[i].config.timeout;
                             extend_deadline(&mut entries[i], now, timeout);
                         }
+                    }
+                }
+                KeyClass::MouseWheel => {
+                    if entries[i].self_activated
+                        && entries[i].config.reset_timeout_on_key
+                        && !entries[i].config.stay_until_mouse_key
+                        && (!entries[i].clicked || entries[i].config.post_click_timeout.is_none())
+                    {
+                        let timeout = entries[i].config.timeout;
+                        extend_deadline(&mut entries[i], now, timeout);
                     }
                 }
                 KeyClass::KeepModifier => {
@@ -630,6 +689,7 @@ fn action_step(
                         extend_deadline(&mut entries[i], now, timeout);
                     }
                 }
+                KeyClass::Ignored => {}
             }
         }
 
@@ -769,6 +829,7 @@ mod tests {
                 prior_idle_time: None,
                 keep_on_modifier: false,
                 ignore_higher_layer: false,
+                ignore_encoder: false,
             },
             self_activated: false,
             deadline: None,
@@ -962,8 +1023,11 @@ mod tests {
         assert_eq!(entries[0].deadline, Some(at(300)));
     }
 
+    static RUNNER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn runtime_control_wakes_idle_runner_gates_both_devices_and_preserves_manual_layer() {
+        let _guard = RUNNER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use core::future::Future;
         use core::pin::pin;
         use core::task::{Context, Poll, Waker};
@@ -986,11 +1050,13 @@ mod tests {
             }
         }
 
-        // This is the only test touching the process-wide control. All other
-        // AML tests exercise pure state transitions. No mock clock advancement
+        // Tests touching the process-wide runner controls and global event
+        // channels serialize on RUNNER_TEST_LOCK. No mock clock advancement
         // is needed: a pending runner is polled explicitly at each transition.
         AUTO_MOUSE_LAYER_ENABLED.store(true, Ordering::Release);
+        AUTO_MOUSE_LAYER_SUPPRESSED.store(false, Ordering::Release);
         AUTO_MOUSE_LAYER_CONTROL_CHANGED.reset();
+        crate::input_device::pointing::gesture::cancel();
         let mut behavior = BehaviorConfig::default();
         behavior
             .auto_mouse_layer
@@ -1727,7 +1793,8 @@ mod tests {
             .with_post_click_timeout(Duration::from_millis(250))
             .with_prior_idle_time(Duration::from_millis(200))
             .with_keep_on_modifier()
-            .with_ignore_higher_layer();
+            .with_ignore_higher_layer()
+            .with_ignore_encoder();
         EntryState {
             config,
             self_activated: false,
@@ -1750,6 +1817,7 @@ mod tests {
         assert_eq!(cfg.prior_idle_time, Some(Duration::from_millis(200)));
         assert!(cfg.keep_on_modifier);
         assert!(cfg.ignore_higher_layer);
+        assert!(cfg.ignore_encoder);
     }
 
     #[test]
@@ -2320,15 +2388,443 @@ mod tests {
         let runner = AutoMouseLayerRunner::new(&keymap);
         assert!(runner.any_action_event_configured);
 
-        // By contrast, ignore_higher_layer alone does not require ActionEvent.
+        // By contrast, ignore_higher_layer and ignore_encoder alone do not require ActionEvent.
         let mut behavior_ignore = BehaviorConfig::default();
         behavior_ignore
             .auto_mouse_layer
-            .push(AutoMouseLayerConfig::new(None, 2, Duration::from_millis(500), 1).with_ignore_higher_layer())
+            .push(
+                AutoMouseLayerConfig::new(None, 2, Duration::from_millis(500), 1)
+                    .with_ignore_higher_layer()
+                    .with_ignore_encoder(),
+            )
             .unwrap();
         let mut data_ignore: KeymapData<1, 1, 4> = KeymapData::new([[[KeyAction::No]]; 4]);
         let keymap_ignore = embassy_futures::block_on(KeyMap::new(&mut data_ignore, &mut behavior_ignore, &positional));
         let runner_ignore = AutoMouseLayerRunner::new(&keymap_ignore);
         assert!(!runner_ignore.any_action_event_configured);
+    }
+
+    // ── MouseWheel vs MouseClick, ignore_encoder, suppression, sleep ────
+
+    fn encoder_press(action: Action, id: u8) -> ActionEvent {
+        use crate::input_device::rotary_encoder::Direction;
+        ActionEvent {
+            action,
+            keyboard_event: KeyboardEvent::rotary_encoder(id, Direction::Clockwise, true),
+        }
+    }
+
+    fn encoder_release(action: Action, id: u8) -> ActionEvent {
+        use crate::input_device::rotary_encoder::Direction;
+        ActionEvent {
+            action,
+            keyboard_event: KeyboardEvent::rotary_encoder(id, Direction::Clockwise, false),
+        }
+    }
+
+    #[test]
+    fn mouse_wheel_does_not_mark_clicked_or_arm_post_click_timeout_in_stay_until_mouse_key() {
+        let wheel_keys = [
+            HidKeyCode::MouseWheelUp,
+            HidKeyCode::MouseWheelDown,
+            HidKeyCode::MouseWheelLeft,
+            HidKeyCode::MouseWheelRight,
+        ];
+
+        for wheel in wheel_keys {
+            let mut entries = [corex_style_entry()];
+            entries[0].config.ignore_encoder = false;
+            let mut held = HeldKeys::default();
+            let wheel_action = Action::Key(KeyCode::Hid(wheel));
+
+            pointing_step(&mut entries, 0, at(1000), true, &held);
+            assert!(entries[0].self_activated);
+            assert!(!entries[0].clicked);
+            assert!(entries[0].deadline.is_none());
+
+            // Scrolling with right encoder (5ms press+release) must keep AML active indefinitely
+            // without marking clicked, entering held.mouse, or arming 250ms post_click_timeout.
+            assert!(action_step(&mut entries, &mut held, encoder_press(wheel_action, 0), at(1100)).is_empty());
+            assert!(held.is_empty(), "{:?} must not enter held.mouse", wheel);
+            assert!(!entries[0].clicked, "{:?} must not mark clicked", wheel);
+            assert_eq!(entries[0].last_typing_key_at, None);
+            assert!(entries[0].deadline.is_none());
+
+            assert!(action_step(&mut entries, &mut held, encoder_release(wheel_action, 0), at(1105)).is_empty());
+            assert!(entries[0].self_activated);
+            assert!(!entries[0].clicked);
+            assert!(entries[0].deadline.is_none());
+            // Still active 5 seconds later — waiting for an actual mouse button click.
+            assert!(timeout_step(&mut entries, at(6105), &held).is_empty());
+            assert!(entries[0].self_activated);
+
+            // Actual MouseBtn1 click still arms 250ms post_click_timeout on release.
+            let btn1 = Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn1));
+            action_step(&mut entries, &mut held, press_at(btn1, 1, 2), at(6200));
+            assert!(entries[0].clicked);
+            action_step(&mut entries, &mut held, release_at(btn1, 1, 2), at(6250));
+            assert_eq!(entries[0].deadline, Some(at(6500)));
+            assert_eq!(timeout_step(&mut entries, at(6500), &held).as_slice(), &[2]);
+        }
+    }
+
+    #[test]
+    fn mouse_wheel_extends_timeout_in_legacy_and_pre_click_hybrid_modes() {
+        // Legacy mode (stay_until_mouse_key = false, reset_timeout_on_key = true): wheel extends timeout.
+        let mut entries = [holding_entry_with_extend(2, 500)];
+        let mut held = HeldKeys::default();
+        let wheel = Action::Key(KeyCode::Hid(HidKeyCode::MouseWheelDown));
+
+        assert!(action_step(&mut entries, &mut held, press_at(wheel, 0, 1), at(1200)).is_empty());
+        assert!(held.is_empty());
+        assert!(!entries[0].clicked);
+        assert_eq!(entries[0].deadline, Some(at(1700)));
+
+        // Hybrid mode (stay_until_mouse_key = false, timeout = 3000ms, post_click_timeout = 250ms):
+        // Pre-click wheel extends timeout without setting clicked; post-click wheel does not overwrite 250ms grace.
+        let mut hybrid = entry_with_layer(None, 2);
+        hybrid.config.timeout = Duration::from_millis(3000);
+        hybrid.config.post_click_timeout = Some(Duration::from_millis(250));
+        hybrid.config.reset_timeout_on_key = true;
+        let mut entries = [hybrid];
+        let mut held = HeldKeys::default();
+        let btn1 = Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn1));
+
+        pointing_step(&mut entries, 0, at(1000), true, &held);
+        assert_eq!(entries[0].deadline, Some(at(4000)));
+        action_step(&mut entries, &mut held, encoder_press(wheel, 0), at(1500));
+        action_step(&mut entries, &mut held, encoder_release(wheel, 0), at(1505));
+        assert!(!entries[0].clicked);
+        assert_eq!(entries[0].deadline, Some(at(4500)));
+
+        // Click arms 250ms post-click grace; subsequent wheel tick must not replace it with 3000ms.
+        action_step(&mut entries, &mut held, press_at(btn1, 1, 2), at(2000));
+        action_step(&mut entries, &mut held, release_at(btn1, 1, 2), at(2050));
+        assert_eq!(entries[0].deadline, Some(at(2300)));
+        action_step(&mut entries, &mut held, encoder_press(wheel, 0), at(2100));
+        action_step(&mut entries, &mut held, encoder_release(wheel, 0), at(2105));
+        assert_eq!(entries[0].deadline, Some(at(2300)));
+    }
+
+    #[test]
+    fn all_eight_mouse_buttons_behave_as_mouse_click() {
+        let buttons = [
+            HidKeyCode::MouseBtn1,
+            HidKeyCode::MouseBtn2,
+            HidKeyCode::MouseBtn3,
+            HidKeyCode::MouseBtn4,
+            HidKeyCode::MouseBtn5,
+            HidKeyCode::MouseBtn6,
+            HidKeyCode::MouseBtn7,
+            HidKeyCode::MouseBtn8,
+        ];
+        for btn in buttons {
+            let mut entries = [corex_style_entry()];
+            let mut held = HeldKeys::default();
+            let action = Action::Key(KeyCode::Hid(btn));
+
+            pointing_step(&mut entries, 0, at(1000), true, &held);
+            action_step(&mut entries, &mut held, press_at(action, 1, 2), at(1100));
+            assert!(entries[0].clicked, "{:?} must mark clicked", btn);
+            assert!(!held.is_empty(), "{:?} must enter held.mouse", btn);
+            action_step(&mut entries, &mut held, release_at(action, 1, 2), at(1150));
+            assert!(held.is_empty());
+            assert_eq!(entries[0].deadline, Some(at(1400)), "{:?} must arm post_click_timeout", btn);
+        }
+    }
+
+    #[test]
+    fn ignore_encoder_exempts_non_mouse_encoder_actions_without_prior_idle_lockout() {
+        use rmk_types::keycode::ConsumerKey;
+
+        let encoder_actions = [
+            Action::Key(KeyCode::Hid(HidKeyCode::AudioVolUp)),
+            Action::Key(KeyCode::Hid(HidKeyCode::AudioVolDown)),
+            Action::Key(KeyCode::Consumer(ConsumerKey::VolumeIncrement)),
+            Action::KeyWithModifier(HidKeyCode::Equal, ModifierCombination::LCTRL),
+            Action::KeyWithModifier(HidKeyCode::Z, ModifierCombination::LCTRL),
+            Action::KeyWithModifier(HidKeyCode::Tab, ModifierCombination::LCTRL),
+        ];
+
+        for action in encoder_actions {
+            // With ignore_encoder = true: encoder never deactivates AML and never stamps last_typing_key_at.
+            let mut entries = [corex_style_entry()];
+            assert!(entries[0].config.ignore_encoder);
+            let mut held = HeldKeys::default();
+
+            // While inactive: turning encoder must not trigger 200ms prior_idle_time lockout.
+            assert!(action_step(&mut entries, &mut held, encoder_press(action, 1), at(1000)).is_empty());
+            assert!(action_step(&mut entries, &mut held, encoder_release(action, 1), at(1005)).is_empty());
+            assert_eq!(
+                entries[0].last_typing_key_at, None,
+                "{:?} on encoder must not stamp last_typing_key_at",
+                action
+            );
+            assert!(should_handle_pointing(&entries[0], 0, at(1050)));
+
+            // While active: turning encoder must keep AML active with deadline unchanged.
+            pointing_step(&mut entries, 0, at(1050), true, &held);
+            assert!(entries[0].self_activated);
+            assert!(entries[0].deadline.is_none());
+            let released = action_step(&mut entries, &mut held, encoder_press(action, 1), at(1200));
+            assert!(released.is_empty(), "{:?} on encoder must not exit AML", action);
+            assert!(entries[0].self_activated);
+            assert!(!entries[0].clicked);
+            assert!(entries[0].deadline.is_none());
+            assert!(held.is_empty());
+            action_step(&mut entries, &mut held, encoder_release(action, 1), at(1205));
+            assert!(entries[0].self_activated);
+            assert!(entries[0].deadline.is_none());
+
+            // With ignore_encoder = false: the same encoder action exits AML and stamps last_typing_key_at.
+            let mut legacy = [corex_style_entry()];
+            legacy[0].config.ignore_encoder = false;
+            let mut legacy_held = HeldKeys::default();
+            pointing_step(&mut legacy, 0, at(2000), true, &legacy_held);
+            let released = action_step(&mut legacy, &mut legacy_held, encoder_press(action, 1), at(2100));
+            assert_eq!(released.as_slice(), &[2]);
+            assert!(!legacy[0].self_activated);
+            assert_eq!(legacy[0].last_typing_key_at, Some(at(2100)));
+        }
+
+        // MouseBtn1 bound to an encoder is STILL handled as MouseClick even when ignore_encoder = true.
+        let mut entries = [corex_style_entry()];
+        let mut held = HeldKeys::default();
+        let btn1 = Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn1));
+        pointing_step(&mut entries, 0, at(3000), true, &held);
+        assert!(action_step(&mut entries, &mut held, encoder_press(btn1, 0), at(3100)).is_empty());
+        assert!(entries[0].clicked);
+        assert!(!held.is_empty());
+        action_step(&mut entries, &mut held, encoder_release(btn1, 0), at(3105));
+        assert!(held.is_empty());
+        assert_eq!(entries[0].deadline, Some(at(3355)));
+    }
+
+    #[test]
+    fn suppression_ignores_pointing_motion_without_deactivating_active_aml() {
+        let _guard = RUNNER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::config::{BehaviorConfig, PositionalConfig};
+        use crate::keymap::KeymapData;
+        use rmk_types::action::KeyAction;
+
+        AUTO_MOUSE_LAYER_ENABLED.store(true, Ordering::Release);
+        AUTO_MOUSE_LAYER_SUPPRESSED.store(false, Ordering::Release);
+        AUTO_MOUSE_LAYER_CONTROL_CHANGED.reset();
+        crate::input_device::pointing::gesture::cancel();
+
+        let mut behavior = BehaviorConfig::default();
+        behavior
+            .auto_mouse_layer
+            .push(corex_style_entry().config)
+            .unwrap();
+        let mut data: KeymapData<1, 1, 4> = KeymapData::new([[[KeyAction::No]]; 4]);
+        let positional = PositionalConfig::default();
+        let keymap = embassy_futures::block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        let mut runner = AutoMouseLayerRunner::new(&keymap);
+        let motion = event_for(0, [axis(Axis::X, 5), axis(Axis::Y, 0), axis(Axis::Z, 0)]);
+
+        // Suppressed while inactive: motion must not activate AML.
+        set_auto_mouse_layer_suppressed(true);
+        embassy_futures::block_on(runner.on_pointing_event(motion));
+        assert!(!keymap.is_layer_active(2));
+        assert!(!runner.entries[0].self_activated);
+
+        // Unsuppressed: motion activates AML.
+        set_auto_mouse_layer_suppressed(false);
+        embassy_futures::block_on(runner.on_pointing_event(motion));
+        assert!(keymap.is_layer_active(2));
+        assert!(runner.entries[0].self_activated);
+
+        // Simulate post-click grace deadline, then suppress: motion must NOT deactivate AML
+        // and must NOT clear `clicked` or cancel/re-arm the post-click deadline.
+        let post_click_deadline = at(50_000);
+        runner.entries[0].clicked = true;
+        runner.entries[0].deadline = Some(post_click_deadline);
+        set_auto_mouse_layer_suppressed(true);
+        embassy_futures::block_on(runner.on_pointing_event(motion));
+        assert!(keymap.is_layer_active(2), "suppression must not deactivate active AML");
+        assert!(runner.entries[0].self_activated);
+        assert!(runner.entries[0].clicked, "suppressed motion must not clear clicked");
+        assert_eq!(runner.entries[0].deadline, Some(post_click_deadline));
+
+        // Unsuppressed again: motion re-arms indefinite pre-click hold as normal.
+        set_auto_mouse_layer_suppressed(false);
+        embassy_futures::block_on(runner.on_pointing_event(motion));
+        assert!(!runner.entries[0].clicked);
+        assert!(runner.entries[0].deadline.is_none());
+    }
+
+    #[test]
+    fn sleep_state_event_releases_aml_owned_layers_and_preserves_manual_layers() {
+        let _guard = RUNNER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use core::future::Future;
+        use core::pin::pin;
+        use core::task::{Context, Poll, Waker};
+        use std::sync::Arc;
+        use std::task::Wake;
+
+        use crate::config::{BehaviorConfig, PositionalConfig};
+        use crate::event::publish_event;
+        use crate::keymap::KeymapData;
+        use rmk_types::action::KeyAction;
+
+        struct NoopWake;
+        impl Wake for NoopWake {
+            fn wake(self: Arc<Self>) {}
+            fn wake_by_ref(self: &Arc<Self>) {}
+        }
+
+        AUTO_MOUSE_LAYER_ENABLED.store(true, Ordering::Release);
+        AUTO_MOUSE_LAYER_SUPPRESSED.store(false, Ordering::Release);
+        AUTO_MOUSE_LAYER_CONTROL_CHANGED.reset();
+        crate::input_device::pointing::gesture::cancel();
+
+        let mut behavior = BehaviorConfig::default();
+        // Use stay_until_mouse_key = true with NO ActionEvent needed? Wait: stay_until_mouse_key
+        // requires ACTION_EVENT_SUB_SIZE != 0 in `run()`, so test both direct handler with
+        // stay_until_mouse_key AND full `run()` loop with SleepStateEvent channel delivery.
+        behavior
+            .auto_mouse_layer
+            .push(entry_with_layer(None, 2).config)
+            .unwrap();
+        let mut data: KeymapData<1, 1, 4> = KeymapData::new([[[KeyAction::No]]; 4]);
+        let positional = PositionalConfig::default();
+        let keymap = embassy_futures::block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        let mut runner = AutoMouseLayerRunner::new(&keymap);
+        let motion = event_for(0, [axis(Axis::X, 5), axis(Axis::Y, 0), axis(Axis::Z, 0)]);
+
+        // Direct test with stay_until_mouse_key = true (indefinite hold across sleep):
+        runner.entries[0].config.stay_until_mouse_key = true;
+        embassy_futures::block_on(runner.on_pointing_event(motion));
+        assert!(keymap.is_layer_active(2));
+        assert!(runner.entries[0].self_activated);
+        assert!(runner.entries[0].deadline.is_none());
+        runner.held.press_mouse(KeyboardEventPos::key_pos(1, 2));
+        runner.entries[0].clicked = true;
+
+        // Entering sleep releases AML-owned layer and clears clicked/held/deadline.
+        embassy_futures::block_on(runner.on_sleep_state_event(SleepStateEvent::new(true)));
+        assert!(!keymap.is_layer_active(2));
+        assert!(!runner.entries[0].self_activated);
+        assert!(!runner.entries[0].clicked);
+        assert!(runner.entries[0].deadline.is_none());
+        assert!(runner.held.is_empty());
+
+        // Waking up does not spuriously activate Layer 2.
+        embassy_futures::block_on(runner.on_sleep_state_event(SleepStateEvent::new(false)));
+        assert!(!keymap.is_layer_active(2));
+
+        // Full `run()` loop test: SleepStateEvent published through the event channel
+        // deactivates an AML-owned layer and preserves a manually-activated layer.
+        runner.entries[0].config.stay_until_mouse_key = false;
+        let waker = Waker::from(Arc::new(NoopWake));
+        let mut cx = Context::from_waker(&waker);
+        let mut task = pin!(runner.run());
+        assert_eq!(task.as_mut().poll(&mut cx), Poll::Pending);
+
+        publish_event(motion);
+        assert_eq!(task.as_mut().poll(&mut cx), Poll::Pending);
+        assert!(keymap.is_layer_active(2));
+
+        publish_event(SleepStateEvent::new(true));
+        assert_eq!(task.as_mut().poll(&mut cx), Poll::Pending);
+        assert!(!keymap.is_layer_active(2), "SleepStateEvent(true) must release AML-owned layer");
+
+        publish_event(SleepStateEvent::new(false));
+        assert_eq!(task.as_mut().poll(&mut cx), Poll::Pending);
+        assert!(!keymap.is_layer_active(2));
+
+        // Manually activated Layer 2 must survive SleepStateEvent(true).
+        keymap.activate_layer_if_inactive(2);
+        publish_event(motion);
+        assert_eq!(task.as_mut().poll(&mut cx), Poll::Pending);
+        publish_event(SleepStateEvent::new(true));
+        assert_eq!(task.as_mut().poll(&mut cx), Poll::Pending);
+        assert!(keymap.is_layer_active(2), "manual layer must not be released on sleep");
+        keymap.deactivate_layer_if_active(2);
+    }
+
+    #[cfg(not(feature = "_no_usb"))]
+    #[test]
+    fn active_gesture_suppresses_aml_activation_and_resumes_after_release() {
+        let _guard = RUNNER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use rmk_types::action::KeyAction;
+        use rmk_types::connection::UsbState;
+
+        use crate::config::{BehaviorConfig, PositionalConfig};
+        use crate::input_device::pointing::gesture;
+        use crate::keymap::KeymapData;
+
+        AUTO_MOUSE_LAYER_ENABLED.store(true, Ordering::Release);
+        AUTO_MOUSE_LAYER_SUPPRESSED.store(false, Ordering::Release);
+        AUTO_MOUSE_LAYER_CONTROL_CHANGED.reset();
+        crate::test_support::reset_connection_status();
+        #[cfg(feature = "_ble")]
+        crate::ble::sleep::SLEEPING_STATE.store(false, Ordering::Release);
+        crate::state::set_usb_state(UsbState::Configured);
+        gesture::cancel();
+
+        let mut behavior = BehaviorConfig::default();
+        behavior.auto_mouse_layer.push(corex_style_entry().config).unwrap();
+        let mut layers = [[[KeyAction::No; 5]; 1]; 4];
+        layers[0][0] = [
+            crate::k!(Up),
+            crate::k!(Down),
+            crate::k!(Left),
+            crate::k!(Right),
+            KeyAction::Single(Action::User(30)),
+        ];
+        let mut data: KeymapData<1, 5, 4> = KeymapData::new(layers);
+        let positional = PositionalConfig::<1, 5>::default();
+        let keymap = embassy_futures::block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        gesture::configure(gesture::Config {
+            trigger_user: 28,
+            cells: [(0, 0, 0), (0, 0, 1), (0, 0, 2), (0, 0, 3), (0, 0, 4)],
+            sensitivity_users: [29, 30, 31],
+            thresholds: [120, 80, 40],
+        });
+
+        let mut runner = AutoMouseLayerRunner::new(&keymap);
+        let motion = event_for(0, [axis(Axis::X, 5), axis(Axis::Y, 0), axis(Axis::Z, 0)]);
+        let trigger_press = KeyboardEvent::key(0, 0, true);
+        let trigger_release = KeyboardEvent::key(0, 0, false);
+
+        // Start a gesture session: AML must ignore pointing motion while active.
+        gesture::action(&keymap, Action::User(28), trigger_press);
+        assert!(gesture::is_active());
+        embassy_futures::block_on(runner.on_pointing_event(motion));
+        assert!(!keymap.is_layer_active(2), "active gesture must suppress AML activation");
+        assert!(!runner.entries[0].self_activated);
+
+        // Even after a flick fires while the gesture key is still held, AML remains suppressed.
+        assert!(gesture::consume_motion(&keymap, 100, 0));
+        assert!(gesture::is_active());
+        embassy_futures::block_on(runner.on_pointing_event(motion));
+        assert!(!keymap.is_layer_active(2), "post-flick held gesture must keep suppressing AML");
+
+        // Releasing the gesture key immediately resumes AML activation on next motion.
+        gesture::release(trigger_release);
+        assert!(!gesture::is_active());
+        embassy_futures::block_on(runner.on_pointing_event(motion));
+        assert!(keymap.is_layer_active(2), "motion after gesture release must activate AML");
+        assert!(runner.entries[0].self_activated);
+
+        // Starting a gesture while AML is already active ignores motion without deactivating AML.
+        let post_click_deadline = at(50_000);
+        runner.entries[0].clicked = true;
+        runner.entries[0].deadline = Some(post_click_deadline);
+        gesture::action(&keymap, Action::User(28), trigger_press);
+        assert!(gesture::is_active());
+        embassy_futures::block_on(runner.on_pointing_event(motion));
+        assert!(keymap.is_layer_active(2));
+        assert!(runner.entries[0].clicked);
+        assert_eq!(runner.entries[0].deadline, Some(post_click_deadline));
+
+        // Cancelling the gesture immediately resumes normal motion handling.
+        gesture::cancel();
+        assert!(!gesture::is_active());
+        embassy_futures::block_on(runner.on_pointing_event(motion));
+        assert!(!runner.entries[0].clicked);
+        assert!(runner.entries[0].deadline.is_none());
     }
 }

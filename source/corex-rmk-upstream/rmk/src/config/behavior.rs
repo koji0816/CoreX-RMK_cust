@@ -81,6 +81,11 @@ pub struct AutoMouseLayerConfig {
     /// [`Self::target_layer`] (e.g. a momentary scroll layer stacked above the mouse layer),
     /// preventing it from arming AML underneath or cancelling an active post-click timeout.
     pub ignore_higher_layer: bool,
+    /// When `true`, rotary encoder events (`KeyboardEventPos::RotaryEncoder`) whose action is
+    /// not an actual mouse button (`MouseBtn1..=MouseBtn8`) are ignored by auto mouse layer:
+    /// they do not deactivate [`Self::target_layer`] and do not update the `prior_idle_time`
+    /// typing timestamp. Mouse-button actions on encoders are still handled as mouse clicks.
+    pub ignore_encoder: bool,
 }
 
 impl Default for AutoMouseLayerConfig {
@@ -98,6 +103,7 @@ impl Default for AutoMouseLayerConfig {
             prior_idle_time: None,
             keep_on_modifier: false,
             ignore_higher_layer: false,
+            ignore_encoder: false,
         }
     }
 }
@@ -166,6 +172,12 @@ impl AutoMouseLayerConfig {
     /// Enable [`Self::ignore_higher_layer`].
     pub fn with_ignore_higher_layer(mut self) -> Self {
         self.ignore_higher_layer = true;
+        self
+    }
+
+    /// Enable [`Self::ignore_encoder`].
+    pub fn with_ignore_encoder(mut self) -> Self {
+        self.ignore_encoder = true;
         self
     }
 }

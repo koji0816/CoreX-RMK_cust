@@ -908,6 +908,9 @@ pub(crate) struct AutoMouseLayerConfig {
     pub keep_on_modifier: Option<bool>,
     /// When `true`, ignore cursor motion whenever the highest active layer is above `target_layer`.
     pub ignore_higher_layer: Option<bool>,
+    /// When `true`, rotary encoder events whose action is not a mouse button (`MouseBtn1..=MouseBtn8`)
+    /// do not deactivate `target_layer` and do not trigger `prior_idle_time`.
+    pub ignore_encoder: Option<bool>,
 }
 
 impl AutoMouseLayerConfig {

@@ -125,12 +125,13 @@ post_click_timeout = "250ms"
 prior_idle_time = "200ms"
 keep_on_modifier = true
 ignore_higher_layer = true
+ignore_encoder = true
 
 # Explicit space for the manually registered sensor and pointing processors.
 [event.layer_change]
 subs = 4
 [event.sleep_state]
-subs = 4
+subs = 5
 [event.pointing]
 subs = 4
 channel_size = 8

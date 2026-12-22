@@ -126,6 +126,7 @@ impl<'a> IqsP8<'a> {
                 divisor_y: 1,
                 invert_x: false,
                 invert_y: false,
+                ..Default::default()
             }));
         }
         Self {
@@ -399,7 +400,7 @@ impl<'a> IqsP8<'a> {
         #[cfg(not(feature="raytac-l-rev1"))]
         self.output.set_pointing_mode(if next.mode==settings::Mode::Cursor {
             PointingMode::Cursor(Default::default())
-        } else { PointingMode::Scroll(ScrollConfig { multiplier_x:1,divisor_x:1,multiplier_y:1,divisor_y:1,invert_x:false,invert_y:false }) });
+        } else { PointingMode::Scroll(ScrollConfig { multiplier_x:1,divisor_x:1,multiplier_y:1,divisor_y:1,invert_x:false,invert_y:false,..Default::default() }) });
         self.settings=next; self.applied=raw;
         trackpad::status(2,raw);
         Ok(())
@@ -425,7 +426,7 @@ impl<'a> IqsP8<'a> {
                 // Scroll uses the same saved speed and direction in both modes.
                 #[cfg(not(feature="raytac-l-rev1"))]
         self.output.set_pointing_mode(if self.two_scroll.active() {
-                    PointingMode::Scroll(ScrollConfig {multiplier_x:1,divisor_x:1,multiplier_y:1,divisor_y:1,invert_x:false,invert_y:false})
+                    PointingMode::Scroll(ScrollConfig {multiplier_x:1,divisor_x:1,multiplier_y:1,divisor_y:1,invert_x:false,invert_y:false,..Default::default()})
                 } else {PointingMode::Cursor(Default::default())});
                 if let Some(button)=self.taps.update(&raw,Instant::now().as_millis(),profile::X_MAX,profile::Y_MAX) {
                     trackpad::queue_click(button);

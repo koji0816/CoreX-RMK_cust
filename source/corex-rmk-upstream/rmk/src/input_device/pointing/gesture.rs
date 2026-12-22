@@ -141,7 +141,7 @@ pub(crate) struct Shortcut {
     #[cfg(feature = "corex_p8")]
     pub trackpad: bool,
 }
-pub(crate) static SHORTCUTS: Channel<RawMutex, Shortcut, 2> = Channel::new();
+pub(crate) static SHORTCUTS: Channel<RawMutex, Shortcut, 8> = Channel::new();
 
 /// Only paired keyboard shortcuts are accepted. Layer toggles, macros, mouse
 /// holds and tap dances have different lifetime semantics and are not executed.
@@ -255,6 +255,40 @@ pub fn consume_motion(keymap: &KeyMap<'_>, x: i16, y: i16) -> bool {
         true
     })
 }
+/// Whether a valid, non-expired gesture session is currently active.
+pub fn is_active() -> bool {
+    RUNTIME.lock(|runtime| {
+        runtime
+            .borrow()
+            .session
+            .as_ref()
+            .is_some_and(|session| session.target.is_current() && session.started.elapsed().as_secs() < 5)
+    })
+}
+
+/// Queue a synthetic key tap (e.g. from [`super::PointingMode::Caret`]) through
+/// the keyboard task so currently held modifiers and keys are preserved.
+pub(crate) fn queue_caret_key(key: HidKeyCode) -> bool {
+    if key == HidKeyCode::No {
+        return false;
+    }
+    let Some(target) = OutputTarget::capture() else {
+        return false;
+    };
+    let generation = RUNTIME.lock(|runtime| runtime.borrow().generation);
+    SHORTCUTS
+        .try_send(Shortcut {
+            key,
+            modifiers: ModifierCombination::new(),
+            target,
+            generation,
+            queued: Instant::now(),
+            #[cfg(feature = "corex_p8")]
+            trackpad: false,
+        })
+        .is_ok()
+}
+
 pub(crate) fn is_current(request: Shortcut) -> bool {
     request.target.is_current()
         && request.queued.elapsed().as_millis() <= 250
@@ -324,6 +358,91 @@ mod tests {
         ] {
             assert!(shortcut(action).is_none());
         }
+    }
+
+    #[cfg(not(feature = "_no_usb"))]
+    #[test]
+    fn is_active_tracks_session_lifecycle_and_expiry() {
+        use embassy_time::Timer;
+        use rmk_types::connection::UsbState;
+
+        use crate::config::{BehaviorConfig, PositionalConfig};
+        use crate::keymap::KeymapData;
+        use crate::test_support::test_block_on as block_on;
+
+        crate::test_support::reset_connection_status();
+        #[cfg(feature = "_ble")]
+        crate::ble::sleep::SLEEPING_STATE.store(false, core::sync::atomic::Ordering::Release);
+        crate::state::set_usb_state(UsbState::Configured);
+        cancel();
+
+        let mut data = KeymapData::<1, 5, 1>::new([[[
+            crate::k!(Up),
+            crate::k!(Down),
+            crate::k!(Left),
+            crate::k!(Right),
+            KeyAction::Single(Action::User(30)),
+        ]]]);
+        let mut behavior = BehaviorConfig::default();
+        let positional = PositionalConfig::<1, 5>::default();
+        let keymap = block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        configure(Config {
+            trigger_user: 28,
+            cells: [(0, 0, 0), (0, 0, 1), (0, 0, 2), (0, 0, 3), (0, 0, 4)],
+            sensitivity_users: [29, 30, 31],
+            thresholds: [120, 80, 40],
+        });
+
+        block_on(async {
+            assert!(!is_active());
+            let press = KeyboardEvent::key(0, 0, true);
+            action(&keymap, Action::User(28), press);
+            assert!(is_active());
+
+            release(KeyboardEvent { pressed: false, ..press });
+            assert!(!is_active());
+
+            // Expiry after 5 seconds deactivates the session
+            action(&keymap, Action::User(28), press);
+            assert!(is_active());
+            Timer::after_secs(5).await;
+            assert!(!is_active());
+            release(KeyboardEvent { pressed: false, ..press });
+
+            // Explicit cancel deactivates the session
+            action(&keymap, Action::User(28), press);
+            assert!(is_active());
+            cancel();
+            assert!(!is_active());
+        });
+    }
+
+    #[cfg(not(feature = "_no_usb"))]
+    #[test]
+    fn queue_caret_key_enqueues_shortcut_and_rejects_no() {
+        use rmk_types::connection::UsbState;
+
+        use crate::test_support::test_block_on as block_on;
+
+        crate::test_support::reset_connection_status();
+        #[cfg(feature = "_ble")]
+        crate::ble::sleep::SLEEPING_STATE.store(false, core::sync::atomic::Ordering::Release);
+        SHORTCUTS.clear();
+
+        block_on(async {
+            // Disconnected: must not enqueue
+            assert!(!queue_caret_key(HidKeyCode::Right));
+            assert!(SHORTCUTS.is_empty());
+
+            // Connected: HidKeyCode::No is rejected, valid key is enqueued and current
+            crate::state::set_usb_state(UsbState::Configured);
+            assert!(!queue_caret_key(HidKeyCode::No));
+            assert!(queue_caret_key(HidKeyCode::Right));
+            let req = SHORTCUTS.try_receive().expect("expected queued caret shortcut");
+            assert_eq!(req.key, HidKeyCode::Right);
+            assert_eq!(req.modifiers, ModifierCombination::new());
+            assert!(is_current(req));
+        });
     }
 }
 

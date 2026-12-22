@@ -1,18 +1,60 @@
 use rmk::event::{Axis, EventSubscriber, LayerChangeEvent, PointingEvent, PointingProcessorEvent};
 use rmk::input_device::pointing::{
-    CursorConfig, PointingMode, PointingProcessor, PointingProcessorConfig,
-    PointingProcessorProcessorEventEnum, ScrollConfig, gesture,
+    CaretConfig, CursorConfig, PointingMode, PointingProcessor, PointingProcessorConfig,
+    PointingProcessorProcessorEventEnum, ScrollConfig, SniperConfig, gesture,
 };
 use rmk::keymap::KeyMap;
 use rmk::macros::processor;
 use rmk::processor::{PollingProcessor, Processor};
+use rmk::types::keycode::HidKeyCode;
+
+const SCROLL_LAYER: u8 = 3;
+const SNIPER_LAYER: u8 = 7;
+const CARET_LAYER: u8 = 8;
+const SNIPER_DIVISOR: u8 = 3;
+const CARET_THRESHOLD: i16 = 20;
+
+fn mode_for_layer(layer: u8, scroll_divisor: u8, invert_x: bool, invert_y: bool) -> PointingMode {
+    match layer {
+        SCROLL_LAYER => PointingMode::Scroll(
+            ScrollConfig {
+                multiplier_x: 1,
+                divisor_x: scroll_divisor,
+                multiplier_y: 1,
+                divisor_y: scroll_divisor,
+                invert_x,
+                invert_y,
+                ..Default::default()
+            }
+            .with_axis_lock(true),
+        ),
+        SNIPER_LAYER => PointingMode::Sniper(SniperConfig {
+            multiplier: 1,
+            divisor: SNIPER_DIVISOR,
+            invert_x: false,
+            invert_y: false,
+        }),
+        CARET_LAYER => PointingMode::Caret(CaretConfig {
+            disable_x: false,
+            disable_y: false,
+            invert_x: true,
+            invert_y: true,
+            threshold: CARET_THRESHOLD,
+            keycode_up: HidKeyCode::Up,
+            keycode_down: HidKeyCode::Down,
+            keycode_left: HidKeyCode::Left,
+            keycode_right: HidKeyCode::Right,
+        }),
+        _ => PointingMode::Cursor(CursorConfig::default()),
+    }
+}
+
 #[processor(subscribe=[LayerChangeEvent, PointingEvent])]
 pub struct PointingModeController<'a, const N: usize> {
     keymap: &'a KeyMap<'a>,
     #[cfg(feature="left-modules")]
     remote: crate::left_modules::Remote<'a>,
     outputs: [PointingProcessor<'a>; N],
-    scrolling: bool,
     last: Option<PointingMode>,
     aml_enabled: bool,
     scales: [crate::paw_wire::Scale; N],
@@ -69,7 +111,6 @@ impl<'a, const N: usize> PointingModeController<'a, N> {
                     ..Default::default()
                 },
             )),
-            scrolling: false,
             last: None,
             aml_enabled,
             scales: core::array::from_fn(|_| Default::default()),
@@ -83,7 +124,9 @@ impl<'a, const N: usize> PointingModeController<'a, N> {
     }
     async fn refresh(&mut self) {
         // Read the current layer, including a stored default layer at startup.
-        self.scrolling = self.keymap.active_layer() == 3;
+        #[cfg(feature="left-modules")]
+        self.remote.refresh_mode();
+        let layer = self.keymap.active_layer();
         let aml_enabled = crate::tuning::aml_enabled(self.keymap);
         if self.aml_enabled != aml_enabled {
             self.aml_enabled = aml_enabled;
@@ -99,19 +142,8 @@ impl<'a, const N: usize> PointingModeController<'a, N> {
             self.cursor_gain = t.cursor;
         }
         let (invert_x, invert_y) = crate::tuning::scroll_inversion(self.keymap);
-        let mode = if self.scrolling {
-            PointingMode::Scroll(ScrollConfig {
-                multiplier_x: 1,
-                divisor_x: t.scroll,
-                multiplier_y: 1,
-                divisor_y: t.scroll,
-                invert_x,
-                invert_y,
-            })
-        } else {
-            PointingMode::Cursor(CursorConfig::default())
-        };
-        // Only apply actual changes: repeated mode events would discard scroll fractions.
+        let mode = mode_for_layer(layer, t.scroll, invert_x, invert_y);
+        // Only apply actual changes: repeated mode events would discard remainders.
         if self.last.as_ref() != Some(&mode) {
             self.reset_scales();
             self.last = Some(mode);
@@ -156,15 +188,36 @@ impl<'a, const N: usize> PointingModeController<'a, N> {
             self.reset_scales();
             return;
         }
-        if !self.scrolling {
-            let (x, y) =
-                self.scales[device_id]
-                    .cursor_with_gain(raw_x, raw_y, self.cursor_gain, self.cursor_gain);
-            for axis in &mut event.axes {
-                match axis.axis {
-                    Axis::X => axis.value = x,
-                    Axis::Y => axis.value = y,
-                    _ => {}
+        match self.last {
+            Some(PointingMode::Scroll(_)) | Some(PointingMode::Caret(_)) => {}
+            Some(PointingMode::Sniper(_)) => {
+                let (x, y) = self.scales[device_id].cursor_linear_with_gain(
+                    raw_x,
+                    raw_y,
+                    self.cursor_gain,
+                    self.cursor_gain,
+                );
+                for axis in &mut event.axes {
+                    match axis.axis {
+                        Axis::X => axis.value = x,
+                        Axis::Y => axis.value = y,
+                        _ => {}
+                    }
+                }
+            }
+            Some(PointingMode::Cursor(_)) | None => {
+                let (x, y) = self.scales[device_id].cursor_with_gain(
+                    raw_x,
+                    raw_y,
+                    self.cursor_gain,
+                    self.cursor_gain,
+                );
+                for axis in &mut event.axes {
+                    match axis.axis {
+                        Axis::X => axis.value = x,
+                        Axis::Y => axis.value = y,
+                        _ => {}
+                    }
                 }
             }
         }

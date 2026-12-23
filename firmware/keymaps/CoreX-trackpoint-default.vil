@@ -154,9 +154,9 @@
       [
         "KC_TRNS",
         "KC_TRNS",
+        "KC_BTN5",
         "KC_TRNS",
-        "KC_TRNS",
-        "KC_TRNS",
+        "KC_BTN4",
         "KC_TRNS",
         "KC_NO"
       ],
@@ -228,9 +228,9 @@
       [
         "KC_TRNS",
         "KC_TRNS",
+        "KC_BTN5",
         "KC_TRNS",
-        "KC_TRNS",
-        "KC_TRNS",
+        "KC_BTN4",
         "KC_TRNS",
         "KC_NO"
       ],

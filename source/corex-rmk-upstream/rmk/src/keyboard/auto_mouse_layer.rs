@@ -24,7 +24,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use heapless::Vec;
 use rmk_macro::processor;
-use rmk_types::action::Action;
+use rmk_types::action::{Action, KeyAction};
 use rmk_types::keycode::{HidKeyCode, KeyCode};
 use rmk_types::modifier::ModifierCombination;
 
@@ -202,7 +202,21 @@ impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
         if !self.any_action_event_configured {
             return;
         }
-        for layer in action_step(&mut self.entries, &mut self.held, event, Instant::now()) {
+        let keymap = self.keymap;
+        let released = action_step_with_layer_check(
+            &mut self.entries,
+            &mut self.held,
+            event,
+            Instant::now(),
+            |target_layer, pos| {
+                matches!(pos, KeyboardEventPos::Key(_))
+                    && !matches!(
+                        keymap.get_action_at(pos, target_layer as usize),
+                        KeyAction::Transparent | KeyAction::No
+                    )
+            },
+        );
+        for layer in released {
             self.keymap.deactivate_layer_if_active(layer);
         }
     }
@@ -612,11 +626,22 @@ fn classify_event(cfg: &AutoMouseLayerConfig, pos: KeyboardEventPos, action: Act
 ///   (or fallback `timeout`) once released.
 ///
 /// Returns the layers that no sibling still holds after this step.
+#[cfg(test)]
 fn action_step(
     entries: &mut [EntryState],
     held: &mut HeldKeys,
     event: ActionEvent,
     now: Instant,
+) -> Vec<u8, AUTO_MOUSE_LAYER_MAX_NUM> {
+    action_step_with_layer_check(entries, held, event, now, |_, _| false)
+}
+
+fn action_step_with_layer_check(
+    entries: &mut [EntryState],
+    held: &mut HeldKeys,
+    event: ActionEvent,
+    now: Instant,
+    is_defined_on_target_layer: impl Fn(u8, KeyboardEventPos) -> bool,
 ) -> Vec<u8, AUTO_MOUSE_LAYER_MAX_NUM> {
     let mut released: Vec<u8, AUTO_MOUSE_LAYER_MAX_NUM> = Vec::new();
     let pos = event.keyboard_event.pos;
@@ -627,7 +652,15 @@ fn action_step(
         let mut any_keep_mod = false;
 
         for i in 0..entries.len() {
-            match classify_event(&entries[i].config, pos, action) {
+            let mut class = classify_event(&entries[i].config, pos, action);
+            if matches!(class, KeyClass::NonMouse)
+                && entries[i].self_activated
+                && entries[i].config.keep_target_layer_keys
+                && is_defined_on_target_layer(entries[i].config.target_layer, pos)
+            {
+                class = KeyClass::MouseClick;
+            }
+            match class {
                 KeyClass::NonMouse => {
                     entries[i].last_typing_key_at = Some(now);
                     if entries[i].self_activated {
@@ -830,6 +863,7 @@ mod tests {
                 keep_on_modifier: false,
                 ignore_higher_layer: false,
                 ignore_encoder: false,
+                keep_target_layer_keys: false,
             },
             self_activated: false,
             deadline: None,
@@ -2826,5 +2860,104 @@ mod tests {
         embassy_futures::block_on(runner.on_pointing_event(motion));
         assert!(!runner.entries[0].clicked);
         assert!(runner.entries[0].deadline.is_none());
+    }
+
+    #[test]
+    fn mouse_btn4_and_mouse_btn5_behave_like_mouse_clicks() {
+        let mut entries = [corex_style_entry()];
+        let mut held = HeldKeys::default();
+        pointing_step(&mut entries, 0, at(1_000), true, &held);
+        assert!(entries[0].self_activated);
+        assert!(entries[0].deadline.is_none());
+
+        for (col, key) in [(4u8, HidKeyCode::MouseBtn4), (2u8, HidKeyCode::MouseBtn5)] {
+            let press = ActionEvent {
+                keyboard_event: KeyboardEvent::key(0, col, true),
+                action: Action::Key(KeyCode::Hid(key)),
+            };
+            let released = action_step(&mut entries, &mut held, press, at(1_500));
+            assert!(released.is_empty());
+            assert!(entries[0].self_activated);
+            assert!(entries[0].clicked);
+            assert!(entries[0].deadline.is_none());
+            assert!(entries[0].last_typing_key_at.is_none());
+
+            let rel = ActionEvent {
+                keyboard_event: KeyboardEvent::key(0, col, false),
+                action: Action::Key(KeyCode::Hid(key)),
+            };
+            action_step(&mut entries, &mut held, rel, at(1_600));
+            assert!(entries[0].self_activated);
+            assert_eq!(entries[0].deadline, Some(at(1_850)));
+
+            // Re-arm for next button check
+            pointing_step(&mut entries, 0, at(1_700), false, &held);
+            assert!(!entries[0].clicked);
+            assert!(entries[0].deadline.is_none());
+        }
+    }
+
+    #[test]
+    fn keep_target_layer_keys_keeps_explicit_layer_shortcuts_but_exits_on_transparent() {
+        let mut entry = corex_style_entry();
+        entry.config = entry.config.with_keep_target_layer_keys();
+        let mut entries = [entry];
+        let mut held = HeldKeys::default();
+        let u_pos = KeyboardEventPos::key_pos(4, 0);
+        let a_pos = KeyboardEventPos::key_pos(1, 5);
+        let defined_on_l2 = |layer: u8, pos: KeyboardEventPos| layer == 2 && pos == u_pos;
+
+        // While inactive on Layer 0, pressing U still records last_typing_key_at for prior_idle_time.
+        let u_layer0_press = ActionEvent {
+            keyboard_event: KeyboardEvent::key(0, 4, true),
+            action: Action::Key(KeyCode::Hid(HidKeyCode::U)),
+        };
+        action_step_with_layer_check(&mut entries, &mut held, u_layer0_press, at(1_000), defined_on_l2);
+        assert_eq!(entries[0].last_typing_key_at, Some(at(1_000)));
+        assert!(held.is_empty());
+
+        // Activate AML after prior_idle_time has elapsed.
+        pointing_step(&mut entries, 0, at(1_500), true, &held);
+        assert!(entries[0].self_activated);
+        assert!(entries[0].deadline.is_none());
+
+        // Pressing U bound on Layer 2 to a non-mouse shortcut (e.g. Cmd+[) stays in AML like a mouse click.
+        let cmd_left_bracket_press = ActionEvent {
+            keyboard_event: KeyboardEvent::key(0, 4, true),
+            action: Action::KeyWithModifier(HidKeyCode::LeftBracket, ModifierCombination::LGUI),
+        };
+        let released =
+            action_step_with_layer_check(&mut entries, &mut held, cmd_left_bracket_press, at(1_600), defined_on_l2);
+        assert!(released.is_empty());
+        assert!(entries[0].self_activated);
+        assert!(entries[0].clicked);
+        assert!(entries[0].deadline.is_none());
+        assert_eq!(entries[0].last_typing_key_at, Some(at(1_000)));
+
+        // Releasing U arms post_click_timeout (250ms).
+        let cmd_left_bracket_release = ActionEvent {
+            keyboard_event: KeyboardEvent::key(0, 4, false),
+            action: Action::KeyWithModifier(HidKeyCode::LeftBracket, ModifierCombination::LGUI),
+        };
+        action_step_with_layer_check(
+            &mut entries,
+            &mut held,
+            cmd_left_bracket_release,
+            at(1_700),
+            defined_on_l2,
+        );
+        assert!(entries[0].self_activated);
+        assert_eq!(entries[0].deadline, Some(at(1_950)));
+
+        // Pressing a transparent key (A) still exits AML immediately.
+        let a_press = ActionEvent {
+            keyboard_event: KeyboardEvent::key(5, 1, true),
+            action: Action::Key(KeyCode::Hid(HidKeyCode::A)),
+        };
+        let released = action_step_with_layer_check(&mut entries, &mut held, a_press, at(1_800), defined_on_l2);
+        assert_eq!(released.as_slice(), &[2]);
+        assert!(!entries[0].self_activated);
+        assert_eq!(entries[0].last_typing_key_at, Some(at(1_800)));
+        assert_eq!(a_pos, KeyboardEventPos::key_pos(1, 5));
     }
 }

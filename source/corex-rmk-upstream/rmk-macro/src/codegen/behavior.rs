@@ -531,6 +531,7 @@ fn expand_auto_mouse_layer(auto_mouse_layer: &[AutoMouseLayer]) -> proc_macro2::
         let keep_on_modifier = cfg.keep_on_modifier;
         let ignore_higher_layer = cfg.ignore_higher_layer;
         let ignore_encoder = cfg.ignore_encoder;
+        let keep_target_layer_keys = cfg.keep_target_layer_keys;
         let exception_idents: Vec<_> = cfg
             .extra_mouse_keys
             .iter()
@@ -556,6 +557,7 @@ fn expand_auto_mouse_layer(auto_mouse_layer: &[AutoMouseLayer]) -> proc_macro2::
                 keep_on_modifier: #keep_on_modifier,
                 ignore_higher_layer: #ignore_higher_layer,
                 ignore_encoder: #ignore_encoder,
+                keep_target_layer_keys: #keep_target_layer_keys,
             }
         }
     });

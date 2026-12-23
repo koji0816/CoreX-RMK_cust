@@ -61,6 +61,8 @@ def generate():
     # Extra layers remain transparent over the stock typing layout.
     for layer in [2, 3]:
         layout[layer] = [['KC_TRNS'] * 7 for _ in range(8)]
+        layout[layer][0][4] = 'KC_BTN4'
+        layout[layer][0][2] = 'KC_BTN5'
         layout[layer][1][4] = 'KC_BTN1'
         layout[layer][1][3] = 'KC_BTN3'
         layout[layer][1][2] = 'KC_BTN2'
@@ -115,7 +117,8 @@ def rmk_action(code):
         'KC_ESCAPE': 'Escape', 'KC_DELETE': 'Delete', 'KC_SCOLON': 'Semicolon',
         'KC_MINUS': 'Minus', 'KC_EQUAL': 'Equal', 'KC_QUOTE': 'Quote',
         'KC_MUTE': 'AudioMute', 'KC_BTN1': 'MouseBtn1', 'KC_BTN2': 'MouseBtn2',
-        'KC_BTN3': 'MouseBtn3', 'KC_VOLD': 'AudioVolDown', 'KC_VOLU': 'AudioVolUp',
+        'KC_BTN3': 'MouseBtn3', 'KC_BTN4': 'MouseBtn4', 'KC_BTN5': 'MouseBtn5',
+        'KC_VOLD': 'AudioVolDown', 'KC_VOLU': 'AudioVolUp',
         'KC_WH_U': 'MouseWheelUp', 'KC_WH_D': 'MouseWheelDown', 'LT3(KC_I)': 'LT(3,I)',
         'LT1(KC_LANG2)': 'LT(1,Language2)', 'LT4(KC_LANG1)': 'LT(4,Language1)',
         'LT6(KC_F13)': 'LT(6,F13)',

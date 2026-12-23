@@ -86,6 +86,11 @@ pub struct AutoMouseLayerConfig {
     /// they do not deactivate [`Self::target_layer`] and do not update the `prior_idle_time`
     /// typing timestamp. Mouse-button actions on encoders are still handled as mouse clicks.
     pub ignore_encoder: bool,
+    /// When `true`, matrix keys explicitly bound on [`Self::target_layer`] (i.e. neither
+    /// `Transparent` nor `No`) are treated as mouse clicks while AML is active even when
+    /// their resolved action is not a HID mouse button (e.g. `Cmd+[` / `Cmd+]` or `AcBack`
+    /// assigned to `U`/`O` on Layer 2 in Vial). Transparent keys still deactivate AML.
+    pub keep_target_layer_keys: bool,
 }
 
 impl Default for AutoMouseLayerConfig {
@@ -104,6 +109,7 @@ impl Default for AutoMouseLayerConfig {
             keep_on_modifier: false,
             ignore_higher_layer: false,
             ignore_encoder: false,
+            keep_target_layer_keys: false,
         }
     }
 }
@@ -178,6 +184,12 @@ impl AutoMouseLayerConfig {
     /// Enable [`Self::ignore_encoder`].
     pub fn with_ignore_encoder(mut self) -> Self {
         self.ignore_encoder = true;
+        self
+    }
+
+    /// Enable [`Self::keep_target_layer_keys`].
+    pub fn with_keep_target_layer_keys(mut self) -> Self {
+        self.keep_target_layer_keys = true;
         self
     }
 }

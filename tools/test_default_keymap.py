@@ -37,7 +37,8 @@ ALIASES = {
     'KC_CAPSLOCK': 'CapsLock', 'KC_LSHIFT': 'LShift', 'KC_LCTRL': 'LCtrl',
     'KC_LGUI': 'LGui', 'KC_LALT': 'LAlt', 'KC_SPACE': 'Space',
     'KC_MUTE': 'AudioMute', 'KC_BTN1': 'MouseBtn1', 'KC_BTN2': 'MouseBtn2',
-    'KC_BTN3': 'MouseBtn3', 'KC_ESCAPE': 'Escape', 'KC_DELETE': 'Delete',
+    'KC_BTN3': 'MouseBtn3', 'KC_BTN4': 'MouseBtn4', 'KC_BTN5': 'MouseBtn5',
+    'KC_ESCAPE': 'Escape', 'KC_DELETE': 'Delete',
     'KC_SCOLON': 'Semicolon', 'KC_MINUS': 'Minus', 'KC_EQUAL': 'Equal',
     'KC_QUOTE': 'Quote', 'KC_WH_U': 'MouseWheelUp', 'KC_WH_D': 'MouseWheelDown',
     'KC_VOLU': 'AudioVolUp', 'KC_VOLD': 'AudioVolDown', 'LT3(KC_I)': 'LT(3,I)',
@@ -99,6 +100,8 @@ class DefaultKeymapTests(unittest.TestCase):
         self.assertEqual(self.config['behavior']['auto_mouse_layer'][0]['target_layer'], 2)
         self.assertEqual(self.layers[0][0][3], 'LT3(KC_I)')
         for layer in (2, 3):
+            self.assertEqual([self.layers[layer][0][col] for col in (4, 2)],
+                             ['KC_BTN4', 'KC_BTN5'])
             self.assertEqual([self.layers[layer][1][col] for col in (4, 3, 2)],
                              ['KC_BTN1', 'KC_BTN3', 'KC_BTN2'])
             self.assertEqual(self.layers[layer][0][3], 'KC_TRNS')
@@ -123,6 +126,7 @@ class DefaultKeymapTests(unittest.TestCase):
             'keep_on_modifier': True,
             'ignore_higher_layer': True,
             'ignore_encoder': True,
+            'keep_target_layer_keys': True,
         }
         right_configs = sorted((ROOT / 'source/corex-rmk-pair/right').glob('keyboard*.toml'))
         left_configs = sorted((ROOT / 'source/corex-rmk-pair/left').glob('keyboard*.toml'))

@@ -53,7 +53,7 @@ encoders = [["MouseWheelDown", "MouseWheelUp"], ["AudioVolUp", "AudioVolDown"]]
 [[keymap.layer]]
 name = "Mouse"
 keys = """
-_ _ _ _ _ _
+_ MouseBtn4 _ MouseBtn5 _ _
 _ MouseBtn1 MouseBtn3 MouseBtn2 _ _
 _ _ _ _ _ _
 _ _ _ _ _ _
@@ -67,7 +67,7 @@ encoders = [["MouseWheelDown", "MouseWheelUp"], ["AudioVolUp", "AudioVolDown"]]
 [[keymap.layer]]
 name = "Scroll"
 keys = """
-_ _ _ _ _ _
+_ MouseBtn4 _ MouseBtn5 _ _
 _ MouseBtn1 MouseBtn3 MouseBtn2 _ _
 _ _ _ _ _ _
 _ _ _ _ _ _

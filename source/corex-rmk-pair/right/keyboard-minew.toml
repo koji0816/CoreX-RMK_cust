@@ -57,7 +57,7 @@ encoders = [["MouseWheelDown", "MouseWheelUp"], ["AudioVolUp", "AudioVolDown"]]
 [[keymap.layer]]
 name = "Mouse"
 keys = """
-_ _ _ _ _ _
+_ MouseBtn4 _ MouseBtn5 _ _
 _ MouseBtn1 MouseBtn3 MouseBtn2 _ _
 _ _ _ _ _ _
 _ _ _ _ _ _
@@ -71,7 +71,7 @@ encoders = [["MouseWheelDown", "MouseWheelUp"], ["AudioVolUp", "AudioVolDown"]]
 [[keymap.layer]]
 name = "Scroll"
 keys = """
-_ _ _ _ _ _
+_ MouseBtn4 _ MouseBtn5 _ _
 _ MouseBtn1 MouseBtn3 MouseBtn2 _ _
 _ _ _ _ _ _
 _ _ _ _ _ _
@@ -201,6 +201,7 @@ prior_idle_time = "200ms"
 keep_on_modifier = true
 ignore_higher_layer = true
 ignore_encoder = true
+keep_target_layer_keys = true
 
 # Explicit space for the manually registered sensor and pointing processors.
 [event.layer_change]

@@ -911,6 +911,9 @@ pub(crate) struct AutoMouseLayerConfig {
     /// When `true`, rotary encoder events whose action is not a mouse button (`MouseBtn1..=MouseBtn8`)
     /// do not deactivate `target_layer` and do not trigger `prior_idle_time`.
     pub ignore_encoder: Option<bool>,
+    /// When `true`, matrix keys explicitly bound on `target_layer` (neither `Transparent` nor `No`)
+    /// stay in `target_layer` as mouse clicks while AML is active, even if bound to non-mouse shortcuts.
+    pub keep_target_layer_keys: Option<bool>,
 }
 
 impl AutoMouseLayerConfig {

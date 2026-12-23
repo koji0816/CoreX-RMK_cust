@@ -26,6 +26,7 @@ pub struct AutoMouseLayer {
     pub keep_on_modifier: bool,
     pub ignore_higher_layer: bool,
     pub ignore_encoder: bool,
+    pub keep_target_layer_keys: bool,
 }
 
 /// Default idle timeout (in milliseconds) for [`AutoMouseLayer`] when not specified in `keyboard.toml`.
@@ -264,6 +265,7 @@ impl crate::KeyboardTomlConfig {
                 keep_on_modifier: a.keep_on_modifier.unwrap_or(false),
                 ignore_higher_layer: a.ignore_higher_layer.unwrap_or(false),
                 ignore_encoder: a.ignore_encoder.unwrap_or(false),
+                keep_target_layer_keys: a.keep_target_layer_keys.unwrap_or(false),
             })
             .collect();
 

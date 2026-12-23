@@ -128,6 +128,7 @@ prior_idle_time = "200ms"
 keep_on_modifier = true
 ignore_higher_layer = true
 ignore_encoder = true
+keep_target_layer_keys = true
 
 # Explicit space for the manually registered sensor and pointing processors.
 [event.layer_change]

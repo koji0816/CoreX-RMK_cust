@@ -143,6 +143,11 @@ pub(crate) struct Shortcut {
 }
 pub(crate) static SHORTCUTS: Channel<RawMutex, Shortcut, 8> = Channel::new();
 
+fn is_keyboard_hid_usage(key: HidKeyCode) -> bool {
+    let value = key as u16;
+    (4..=0xa4).contains(&value) || (0xe0..=0xe7).contains(&value)
+}
+
 /// Only paired keyboard shortcuts are accepted. Layer toggles, macros, mouse
 /// holds and tap dances have different lifetime semantics and are not executed.
 pub fn shortcut(action: KeyAction) -> Option<(HidKeyCode, ModifierCombination)> {
@@ -151,8 +156,7 @@ pub fn shortcut(action: KeyAction) -> Option<(HidKeyCode, ModifierCombination)> 
         KeyAction::Single(Action::KeyWithModifier(key, mods)) => (key, mods),
         _ => return None,
     };
-    let value = key as u16;
-    if (4..=0xa4).contains(&value) || (0xe0..=0xe7).contains(&value) {
+    if is_keyboard_hid_usage(key) {
         Some((key, mods))
     } else {
         None
@@ -269,7 +273,7 @@ pub fn is_active() -> bool {
 /// Queue a synthetic key tap (e.g. from [`super::PointingMode::Caret`]) through
 /// the keyboard task so currently held modifiers and keys are preserved.
 pub(crate) fn queue_caret_key(key: HidKeyCode) -> bool {
-    if key == HidKeyCode::No {
+    if !is_keyboard_hid_usage(key) {
         return false;
     }
     let Some(target) = OutputTarget::capture() else {
@@ -434,9 +438,21 @@ mod tests {
             assert!(!queue_caret_key(HidKeyCode::Right));
             assert!(SHORTCUTS.is_empty());
 
-            // Connected: HidKeyCode::No is rejected, valid key is enqueued and current
+            // Connected: non-keyboard HID usages are rejected, valid keyboard key is enqueued and current
             crate::state::set_usb_state(UsbState::Configured);
-            assert!(!queue_caret_key(HidKeyCode::No));
+            for rejected in [
+                HidKeyCode::No,
+                HidKeyCode::ErrorRollover,
+                HidKeyCode::AudioVolUp,
+                HidKeyCode::MouseBtn1,
+            ] {
+                assert!(
+                    !queue_caret_key(rejected),
+                    "{:?} must not be queued into boot keyboard report",
+                    rejected
+                );
+            }
+            assert!(SHORTCUTS.is_empty());
             assert!(queue_caret_key(HidKeyCode::Right));
             let req = SHORTCUTS.try_receive().expect("expected queued caret shortcut");
             assert_eq!(req.key, HidKeyCode::Right);

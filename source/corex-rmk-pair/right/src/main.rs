@@ -11,6 +11,8 @@ compile_error!("Minew supports dual PAW or Port1 IQS + Port2 PAW");
 mod iqs_p8;
 #[cfg(all(feature = "iqs-p8-port2", feature = "iqs-p8-port1-paw"))]
 compile_error!("Choose one IQS port variant");
+#[cfg(all(feature = "iqs-p8-port2", feature = "left-modules"))]
+compile_error!("iqs-p8-port2 does not support left-modules");
 #[cfg(any(feature = "iqs-p8-port2", feature = "iqs-p8-port1-paw"))]
 embassy_nrf::bind_interrupts!(pub struct IqsIrqs { TWISPI1 => embassy_nrf::twim::InterruptHandler<embassy_nrf::peripherals::TWISPI1>; });
 #[cfg(feature = "encoder-fpc-port1")]
@@ -179,7 +181,7 @@ mod keyboard {
         crate::pairing_keys::PairingKeys::new()
     }
     #[register_processor(poll)]
-    fn status_leds() -> crate::status_led::StatusLeds<'static> {
+    async fn status_leds() -> crate::status_led::StatusLeds<'static> {
         use embassy_nrf::gpio::{Level, Output, OutputDrive};
         #[cfg(not(feature = "raytac-r-a14"))]
         let lights = crate::status_led::Lights::Right {
@@ -199,7 +201,13 @@ mod keyboard {
                 Output::new(p.P0_23, Level::High, OutputDrive::Standard),
             ],
         };
-        crate::status_led::StatusLeds::new(lights, true).with_keymap(&keymap)
+        // Q3 drives Q2 to enable VSENSE. R7/R8 and C10 need 350 ms to settle
+        // before the generated battery ADC task takes its first sample.
+        let battery_enable = Output::new(p.P1_10, Level::High, OutputDrive::Standard);
+        embassy_time::Timer::after_millis(350).await;
+        crate::status_led::StatusLeds::new(lights, true)
+            .with_keymap(&keymap)
+            .with_battery_enable(battery_enable)
     }
     #[register_processor(poll)]
     fn iqs_p8() -> crate::iqs_p8::IqsP8 {

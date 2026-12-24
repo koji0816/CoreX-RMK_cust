@@ -24,7 +24,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use heapless::Vec;
 use rmk_macro::processor;
-use rmk_types::action::{Action, KeyAction};
+use rmk_types::action::Action;
 use rmk_types::keycode::{HidKeyCode, KeyCode};
 use rmk_types::modifier::ModifierCombination;
 
@@ -209,11 +209,7 @@ impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
             event,
             Instant::now(),
             |target_layer, pos| {
-                matches!(pos, KeyboardEventPos::Key(_))
-                    && !matches!(
-                        keymap.get_action_at(pos, target_layer as usize),
-                        KeyAction::Transparent | KeyAction::No
-                    )
+                matches!(pos, KeyboardEventPos::Key(_)) && keymap.is_resolved_on_layer(pos, target_layer)
             },
         );
         for layer in released {
@@ -308,8 +304,8 @@ enum KeyClass {
     ExtraKey,
     /// Unclassifiable action (layer switches, macros, Again/Repeat, GraveEscape, User, etc.).
     Unclassifiable,
-    /// Ignored non-click encoder event (`ignore_encoder == true`). Leaves AML untouched
-    /// and never updates `last_typing_key_at`.
+    /// Ignored non-click encoder (`ignore_encoder == true`) or macro (`KeyboardEventPos::Macro`)
+    /// event. Leaves AML untouched and never updates `last_typing_key_at`.
     Ignored,
     /// Typing / non-mouse key. Updates `last_typing_key_at` and deactivates when `deactivate_on_key`.
     NonMouse,
@@ -604,10 +600,13 @@ fn classify_action(cfg: &AutoMouseLayerConfig, action: Action) -> KeyClass {
     }
 }
 
-/// Classify a resolved [`ActionEvent`] taking [`AutoMouseLayerConfig::ignore_encoder`] into account.
+/// Classify a resolved [`ActionEvent`] taking [`AutoMouseLayerConfig::ignore_encoder`]
+/// and synthetic macro events ([`KeyboardEventPos::Macro`]) into account.
 fn classify_event(cfg: &AutoMouseLayerConfig, pos: KeyboardEventPos, action: Action) -> KeyClass {
     let class = classify_action(cfg, action);
-    if cfg.ignore_encoder && matches!(pos, KeyboardEventPos::RotaryEncoder(_)) {
+    if matches!(pos, KeyboardEventPos::Macro)
+        || (cfg.ignore_encoder && matches!(pos, KeyboardEventPos::RotaryEncoder(_)))
+    {
         match class {
             KeyClass::MouseClick => KeyClass::MouseClick,
             KeyClass::MouseWheel => KeyClass::MouseWheel,
@@ -658,7 +657,11 @@ fn action_step_with_layer_check(
                 && entries[i].config.keep_target_layer_keys
                 && is_defined_on_target_layer(entries[i].config.target_layer, pos)
             {
-                class = KeyClass::MouseClick;
+                class = if matches!(action, Action::Modifier(_)) {
+                    KeyClass::ExtraKey
+                } else {
+                    KeyClass::MouseClick
+                };
             }
             match class {
                 KeyClass::NonMouse => {
@@ -1841,7 +1844,9 @@ mod tests {
 
     #[test]
     fn builder_methods_configure_extended_aml_fields() {
-        let cfg = corex_style_entry().config;
+        let base = corex_style_entry().config;
+        assert!(!base.keep_target_layer_keys);
+        let cfg = base.with_keep_target_layer_keys();
         assert_eq!(cfg.target_layer, 2);
         assert_eq!(cfg.timeout, Duration::from_millis(700));
         assert!(cfg.deactivate_on_key);
@@ -1852,6 +1857,7 @@ mod tests {
         assert!(cfg.keep_on_modifier);
         assert!(cfg.ignore_higher_layer);
         assert!(cfg.ignore_encoder);
+        assert!(cfg.keep_target_layer_keys);
     }
 
     #[test]
@@ -2422,14 +2428,15 @@ mod tests {
         let runner = AutoMouseLayerRunner::new(&keymap);
         assert!(runner.any_action_event_configured);
 
-        // By contrast, ignore_higher_layer and ignore_encoder alone do not require ActionEvent.
+        // By contrast, ignore_higher_layer, ignore_encoder, and keep_target_layer_keys alone do not require ActionEvent.
         let mut behavior_ignore = BehaviorConfig::default();
         behavior_ignore
             .auto_mouse_layer
             .push(
                 AutoMouseLayerConfig::new(None, 2, Duration::from_millis(500), 1)
                     .with_ignore_higher_layer()
-                    .with_ignore_encoder(),
+                    .with_ignore_encoder()
+                    .with_keep_target_layer_keys(),
             )
             .unwrap();
         let mut data_ignore: KeymapData<1, 1, 4> = KeymapData::new([[[KeyAction::No]]; 4]);
@@ -2958,6 +2965,256 @@ mod tests {
         assert_eq!(released.as_slice(), &[2]);
         assert!(!entries[0].self_activated);
         assert_eq!(entries[0].last_typing_key_at, Some(at(1_800)));
-        assert_eq!(a_pos, KeyboardEventPos::key_pos(1, 5));
+        assert_eq!(a_press.keyboard_event.pos, a_pos);
+    }
+
+    #[test]
+    fn keep_target_layer_keys_modifier_hold_stays_unclicked_when_keep_on_modifier_false() {
+        let mut entry = corex_style_entry();
+        entry.config = entry.config.with_keep_target_layer_keys();
+        entry.config.keep_on_modifier = false;
+        let mut entries = [entry];
+        let mut held = HeldKeys::default();
+        let mt_pos = KeyboardEventPos::key_pos(4, 0);
+        let defined_on_l2 = |layer: u8, pos: KeyboardEventPos| layer == 2 && pos == mt_pos;
+
+        pointing_step(&mut entries, 0, at(1_000), true, &held);
+        assert!(entries[0].self_activated);
+        assert!(!entries[0].clicked);
+        assert!(entries[0].deadline.is_none());
+
+        // Holding an MT(LCtrl, A) bound on Layer 2 emits Action::Modifier(LCTRL).
+        // With keep_on_modifier = false and keep_target_layer_keys = true, it must not
+        // falsely mark clicked = true, enter held.mouse, or arm post_click_timeout on release.
+        let mod_press = ActionEvent {
+            keyboard_event: KeyboardEvent::key(0, 4, true),
+            action: Action::Modifier(ModifierCombination::LCTRL),
+        };
+        let released = action_step_with_layer_check(&mut entries, &mut held, mod_press, at(1_100), defined_on_l2);
+        assert!(released.is_empty());
+        assert!(entries[0].self_activated);
+        assert!(!entries[0].clicked);
+        assert!(held.is_empty());
+        assert!(entries[0].last_typing_key_at.is_none());
+        assert!(entries[0].deadline.is_none());
+
+        let mod_release = ActionEvent {
+            keyboard_event: KeyboardEvent::key(0, 4, false),
+            action: Action::Modifier(ModifierCombination::LCTRL),
+        };
+        let released = action_step_with_layer_check(&mut entries, &mut held, mod_release, at(1_200), defined_on_l2);
+        assert!(released.is_empty());
+        assert!(entries[0].self_activated);
+        assert!(!entries[0].clicked);
+        assert!(entries[0].deadline.is_none());
+
+        // Legacy mode (stay_until_mouse_key = false): modifier hold keeps the finite deadline intact.
+        let mut legacy = holding_entry_with_extend(2, 500);
+        legacy.config.deactivate_on_key = true;
+        legacy.config.keep_on_modifier = false;
+        legacy.config.keep_target_layer_keys = true;
+        let mut legacy_entries = [legacy];
+        let mut legacy_held = HeldKeys::default();
+        let released =
+            action_step_with_layer_check(&mut legacy_entries, &mut legacy_held, mod_press, at(1_200), defined_on_l2);
+        assert!(released.is_empty());
+        assert!(legacy_entries[0].self_activated);
+        assert!(!legacy_entries[0].clicked);
+        assert_eq!(legacy_entries[0].deadline, Some(at(1_700)));
+    }
+
+    #[test]
+    fn on_action_event_higher_layer_shadowing_does_not_promote_non_mouse_keys() {
+        let _guard = RUNNER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use rmk_types::action::KeyAction;
+
+        use crate::config::{BehaviorConfig, PositionalConfig};
+        use crate::keymap::KeymapData;
+
+        AUTO_MOUSE_LAYER_ENABLED.store(true, Ordering::Release);
+        AUTO_MOUSE_LAYER_SUPPRESSED.store(false, Ordering::Release);
+        AUTO_MOUSE_LAYER_CONTROL_CHANGED.reset();
+        crate::input_device::pointing::gesture::cancel();
+
+        let cmd_left_bracket = Action::KeyWithModifier(HidKeyCode::LeftBracket, ModifierCombination::LGUI);
+        let mut layers = [[[KeyAction::Transparent; 4]; 1]; 5];
+        layers[0][0] = [crate::k!(U), crate::k!(J), crate::k!(A), crate::k!(B)];
+        layers[2][0] = [
+            KeyAction::Single(cmd_left_bracket),
+            crate::k!(MouseBtn1),
+            KeyAction::Transparent,
+            KeyAction::Single(Action::No),
+        ];
+        // Layer 3 leaves col 0 Transparent (falls through to Layer 2), shadows col 1 (MouseBtn1 on L2) with X.
+        layers[3][0][1] = crate::k!(X);
+        layers[3][0][2] = crate::k!(Y);
+        // Layer 4 shadows col 0 (Cmd+[ on L2) with Z.
+        layers[4][0][0] = crate::k!(Z);
+
+        let mut behavior = BehaviorConfig::default();
+        behavior
+            .auto_mouse_layer
+            .push(corex_style_entry().config.with_keep_target_layer_keys())
+            .unwrap();
+        let mut data: KeymapData<1, 4, 5> = KeymapData::new(layers);
+        let positional = PositionalConfig::<1, 4>::default();
+        let keymap = embassy_futures::block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        let mut runner = AutoMouseLayerRunner::new(&keymap);
+        let motion = event_for(0, [axis(Axis::X, 5), axis(Axis::Y, 0), axis(Axis::Z, 0)]);
+
+        // Activate AML (Layer 2).
+        embassy_futures::block_on(runner.on_pointing_event(motion));
+        assert!(keymap.is_layer_active(2));
+        assert!(runner.entries[0].self_activated);
+
+        // Non-shadowed Layer 2 shortcut at (0, 0) stays in AML as MouseClick.
+        let l2_shortcut_press = ActionEvent {
+            keyboard_event: KeyboardEvent::key(0, 0, true),
+            action: cmd_left_bracket,
+        };
+        let l2_shortcut_release = ActionEvent {
+            keyboard_event: KeyboardEvent::key(0, 0, false),
+            action: cmd_left_bracket,
+        };
+        embassy_futures::block_on(runner.on_action_event(l2_shortcut_press));
+        assert!(keymap.is_layer_active(2));
+        assert!(runner.entries[0].self_activated);
+        assert!(runner.entries[0].clicked);
+        assert!(runner.entries[0].last_typing_key_at.is_none());
+        embassy_futures::block_on(runner.on_action_event(l2_shortcut_release));
+        assert!(runner.entries[0].deadline.is_some());
+
+        // Re-arm AML, then activate Layer 3 on top of Layer 2.
+        embassy_futures::block_on(runner.on_pointing_event(motion));
+        assert!(!runner.entries[0].clicked);
+        assert!(runner.entries[0].deadline.is_none());
+        keymap.activate_layer(3);
+
+        // Col 0 is Transparent on Layer 3, so it resolves on Layer 2 and stays in AML.
+        embassy_futures::block_on(runner.on_action_event(l2_shortcut_press));
+        assert!(keymap.is_layer_active(2));
+        assert!(runner.entries[0].self_activated);
+        assert!(runner.entries[0].clicked);
+        embassy_futures::block_on(runner.on_action_event(l2_shortcut_release));
+
+        // Col 1 is shadowed on Layer 3 by X (even though Layer 2 has MouseBtn1 there):
+        // must NOT promote to MouseClick and must deactivate AML.
+        let l3_shadow_press = ActionEvent {
+            keyboard_event: KeyboardEvent::key(0, 1, true),
+            action: Action::Key(KeyCode::Hid(HidKeyCode::X)),
+        };
+        embassy_futures::block_on(runner.on_action_event(l3_shadow_press));
+        assert!(!keymap.is_layer_active(2), "Layer 3 shadowed key must deactivate AML");
+        assert!(!runner.entries[0].self_activated);
+        assert!(!runner.entries[0].clicked);
+        assert!(runner.entries[0].last_typing_key_at.is_some());
+
+        // Deactivate Layer 3, clear prior_idle timestamp, re-activate AML, then activate Layer 4.
+        keymap.deactivate_layer(3);
+        runner.entries[0].last_typing_key_at = None;
+        embassy_futures::block_on(runner.on_pointing_event(motion));
+        assert!(keymap.is_layer_active(2));
+        assert!(runner.entries[0].self_activated);
+        keymap.activate_layer(4);
+
+        // Col 0 is shadowed on Layer 4 by Z (even though Layer 2 has Cmd+[ there):
+        // must NOT promote to MouseClick and must deactivate AML.
+        let l4_shadow_press = ActionEvent {
+            keyboard_event: KeyboardEvent::key(0, 0, true),
+            action: Action::Key(KeyCode::Hid(HidKeyCode::Z)),
+        };
+        embassy_futures::block_on(runner.on_action_event(l4_shadow_press));
+        assert!(!keymap.is_layer_active(2), "Layer 4 shadowed key must deactivate AML");
+        assert!(!runner.entries[0].self_activated);
+        assert!(!runner.entries[0].clicked);
+        assert!(runner.entries[0].last_typing_key_at.is_some());
+
+        // Deactivate Layer 4, re-activate AML: KeyAction::Single(Action::No) on Layer 2
+        // at col 3 is NOT a concrete binding and must not promote a non-mouse key.
+        keymap.deactivate_layer(4);
+        runner.entries[0].last_typing_key_at = None;
+        embassy_futures::block_on(runner.on_pointing_event(motion));
+        assert!(keymap.is_layer_active(2));
+        let single_no_press = ActionEvent {
+            keyboard_event: KeyboardEvent::key(0, 3, true),
+            action: Action::Key(KeyCode::Hid(HidKeyCode::B)),
+        };
+        embassy_futures::block_on(runner.on_action_event(single_no_press));
+        assert!(!keymap.is_layer_active(2));
+        assert!(!runner.entries[0].self_activated);
+    }
+
+    #[test]
+    fn macro_events_never_deactivate_aml_or_stamp_last_typing_key_at() {
+        let macro_event = |action: Action, pressed: bool| ActionEvent {
+            action,
+            keyboard_event: KeyboardEvent {
+                pos: KeyboardEventPos::Macro,
+                pressed,
+            },
+        };
+
+        let lgui = Action::Key(KeyCode::Hid(HidKeyCode::LGui));
+        let lbracket = Action::Key(KeyCode::Hid(HidKeyCode::LeftBracket));
+
+        for keep_on_modifier in [true, false] {
+            let mut entry = corex_style_entry();
+            entry.config = entry.config.with_keep_target_layer_keys();
+            entry.config.keep_on_modifier = keep_on_modifier;
+            let mut entries = [entry];
+            let mut held = HeldKeys::default();
+
+            // While AML is inactive: Vial macro Down(LGui), Tap(LeftBracket), Up(LGui)
+            // must not stamp last_typing_key_at or trigger prior_idle_time lockout.
+            for (action, pressed, t) in [
+                (lgui, true, 1_000),
+                (lbracket, true, 1_010),
+                (lbracket, false, 1_020),
+                (lgui, false, 1_030),
+            ] {
+                assert!(action_step(&mut entries, &mut held, macro_event(action, pressed), at(t)).is_empty());
+            }
+            assert_eq!(entries[0].last_typing_key_at, None);
+            assert!(held.is_empty());
+            assert!(should_handle_pointing(&entries[0], 0, at(1_050)));
+
+            // While AML is active: macro shortcut keeps AML active untouched.
+            pointing_step(&mut entries, 0, at(1_050), true, &held);
+            assert!(entries[0].self_activated);
+            assert!(entries[0].deadline.is_none());
+
+            for (action, pressed, t) in [
+                (lgui, true, 1_100),
+                (lbracket, true, 1_110),
+                (lbracket, false, 1_120),
+                (lgui, false, 1_130),
+            ] {
+                let released = action_step(&mut entries, &mut held, macro_event(action, pressed), at(t));
+                assert!(released.is_empty(), "macro key must never deactivate AML");
+            }
+            assert!(entries[0].self_activated);
+            assert!(!entries[0].clicked);
+            assert!(entries[0].deadline.is_none());
+            assert!(held.is_empty());
+            assert_eq!(entries[0].last_typing_key_at, None);
+
+            // Macro emitting MouseWheelUp preserves MouseWheel classification.
+            let wheel = Action::Key(KeyCode::Hid(HidKeyCode::MouseWheelUp));
+            assert!(action_step(&mut entries, &mut held, macro_event(wheel, true), at(1_200)).is_empty());
+            assert!(action_step(&mut entries, &mut held, macro_event(wheel, false), at(1_210)).is_empty());
+            assert!(entries[0].self_activated);
+            assert!(!entries[0].clicked);
+            assert!(entries[0].deadline.is_none());
+            assert!(held.is_empty());
+
+            // Macro emitting MouseBtn1 preserves MouseClick classification and arms post_click_timeout.
+            let btn1 = Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn1));
+            assert!(action_step(&mut entries, &mut held, macro_event(btn1, true), at(1_300)).is_empty());
+            assert!(entries[0].clicked);
+            assert!(!held.is_empty());
+            assert!(action_step(&mut entries, &mut held, macro_event(btn1, false), at(1_350)).is_empty());
+            assert!(held.is_empty());
+            assert_eq!(entries[0].deadline, Some(at(1_600)));
+        }
     }
 }

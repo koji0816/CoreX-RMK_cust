@@ -5,7 +5,7 @@ mod covered_switch;
 use core::cell::RefCell;
 
 use embassy_time::Duration;
-use rmk_types::action::{EncoderAction, KeyAction};
+use rmk_types::action::{Action, EncoderAction, KeyAction};
 use rmk_types::fork::Fork;
 use rmk_types::morse::{Morse, MorseProfile};
 #[cfg(all(feature = "storage", feature = "host"))]
@@ -289,6 +289,27 @@ impl KeyMapInner<'_> {
             }
         }
         self.behavior.default_layer
+    }
+
+    fn is_resolved_on_layer(&self, pos: KeyboardEventPos, target_layer: u8) -> bool {
+        let target_idx = target_layer as usize;
+        if target_idx >= self.num_layer || !self.layer_state[target_idx] {
+            return false;
+        }
+        for layer_idx in (target_idx + 1)..self.num_layer {
+            if (self.layer_state[layer_idx] || layer_idx as u8 == self.behavior.default_layer)
+                && self.get_action_at(pos, layer_idx) != KeyAction::Transparent
+            {
+                return false;
+            }
+        }
+        !matches!(
+            self.get_action_at(pos, target_idx),
+            KeyAction::Transparent
+                | KeyAction::No
+                | KeyAction::Single(Action::No)
+                | KeyAction::Tap(Action::No)
+        )
     }
 
     fn pop_layer_from_cache(&mut self, pos: KeyboardEventPos) -> u8 {
@@ -584,6 +605,13 @@ impl<'a> KeyMap<'a> {
         let inner = self.inner.borrow();
         let idx = layer_num as usize;
         idx < inner.num_layer && inner.layer_state[idx]
+    }
+
+    /// Returns `true` iff `target_layer` is active, no active higher layer
+    /// shadows `pos` with a non-`Transparent` binding, and `target_layer`
+    /// itself binds `pos` to a concrete action (not `Transparent` or `No`).
+    pub(crate) fn is_resolved_on_layer(&self, pos: KeyboardEventPos, target_layer: u8) -> bool {
+        self.inner.borrow().is_resolved_on_layer(pos, target_layer)
     }
 
     pub(crate) fn num_layer(&self) -> usize {
@@ -1079,5 +1107,58 @@ mod test {
             keymap.get_action_with_layer_cache(KeyboardEvent::key(0, 0, false)),
             k!(A)
         );
+    }
+
+    #[test]
+    fn is_resolved_on_layer_checks_active_and_higher_layer_shadowing() {
+        use rmk_types::action::{Action, KeyAction};
+
+        use crate::config::{BehaviorConfig, PositionalConfig};
+        use crate::event::KeyboardEventPos;
+        use crate::keymap::{KeyMap, KeymapData};
+
+        let mut layers = [[[KeyAction::Transparent; 5]; 1]; 4];
+        layers[0][0] = [k!(A), k!(B), k!(C), k!(D), k!(E)];
+        layers[2][0] = [
+            k!(F),
+            KeyAction::Transparent,
+            KeyAction::No,
+            KeyAction::Single(Action::No),
+            KeyAction::Tap(Action::No),
+        ];
+        // Layer 3 shadows col 0 with G, leaves col 1 transparent.
+        layers[3][0][0] = k!(G);
+
+        let mut data = KeymapData::<1, 5, 4>::new(layers);
+        let mut behavior = BehaviorConfig::default();
+        let positional = PositionalConfig::<1, 5>::default();
+        let keymap = KeyMap::build(&mut data, &mut behavior, &positional);
+
+        let p0 = KeyboardEventPos::key_pos(0, 0);
+        let p1 = KeyboardEventPos::key_pos(1, 0);
+        let p2 = KeyboardEventPos::key_pos(2, 0);
+        let p3 = KeyboardEventPos::key_pos(3, 0);
+        let p4 = KeyboardEventPos::key_pos(4, 0);
+
+        // Inactive target layer and out-of-range layer always return false.
+        assert!(!keymap.is_resolved_on_layer(p0, 2));
+        assert!(!keymap.is_resolved_on_layer(p0, 9));
+
+        // Activate Layer 2: only col 0 has a concrete action; Transparent/No variants return false.
+        keymap.activate_layer(2);
+        assert!(keymap.is_resolved_on_layer(p0, 2));
+        assert!(!keymap.is_resolved_on_layer(p1, 2));
+        assert!(!keymap.is_resolved_on_layer(p2, 2));
+        assert!(!keymap.is_resolved_on_layer(p3, 2));
+        assert!(!keymap.is_resolved_on_layer(p4, 2));
+
+        // Activate Layer 3: col 0 is shadowed by non-Transparent G, so Layer 2 no longer resolves it.
+        keymap.activate_layer(3);
+        assert!(!keymap.is_resolved_on_layer(p0, 2));
+        assert!(keymap.is_resolved_on_layer(p0, 3));
+
+        // Deactivate Layer 3: Layer 2 resolves col 0 again.
+        keymap.deactivate_layer(3);
+        assert!(keymap.is_resolved_on_layer(p0, 2));
     }
 }

@@ -433,6 +433,7 @@ target_layer = 2
         assert!(!aml.keep_on_modifier);
         assert!(!aml.ignore_higher_layer);
         assert!(!aml.ignore_encoder);
+        assert!(!aml.keep_target_layer_keys);
     }
 
     #[test]
@@ -466,6 +467,7 @@ prior_idle_time = "200ms"
 keep_on_modifier = true
 ignore_higher_layer = true
 ignore_encoder = true
+keep_target_layer_keys = true
 "#;
         let behavior = parse_with_auto_calc(toml).behavior().unwrap();
         let aml = &behavior.auto_mouse_layer[0];
@@ -475,6 +477,7 @@ ignore_encoder = true
         assert!(aml.keep_on_modifier);
         assert!(aml.ignore_higher_layer);
         assert!(aml.ignore_encoder);
+        assert!(aml.keep_target_layer_keys);
     }
 
     #[test]

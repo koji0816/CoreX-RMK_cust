@@ -31,6 +31,7 @@ jobs:
           COREX_MODULES=1 ./tools/test_ble.sh
   firmware-builds:
     name: Build legacy firmware and check paired images on Linux
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -60,6 +61,7 @@ jobs:
           sha256sum build/firmware/*-v0.11.18-*.uf2
   paired-release:
     name: Compare ${{ matrix.board }} against the release
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:

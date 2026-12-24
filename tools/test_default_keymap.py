@@ -99,7 +99,7 @@ class DefaultKeymapTests(unittest.TestCase):
     def test_trackball_layers_and_settings_keep_their_existing_numbers(self):
         self.assertEqual(self.config['behavior']['auto_mouse_layer'][0]['target_layer'], 2)
         self.assertEqual(self.layers[0][0][3], 'LT3(KC_I)')
-        for layer in (2, 3):
+        for layer in (2, 3, 7):
             self.assertEqual([self.layers[layer][0][col] for col in (4, 2)],
                              ['KC_BTN4', 'KC_BTN5'])
             self.assertEqual([self.layers[layer][1][col] for col in (4, 3, 2)],

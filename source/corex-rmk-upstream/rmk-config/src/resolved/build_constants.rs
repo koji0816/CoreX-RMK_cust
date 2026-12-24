@@ -745,6 +745,7 @@ prior_idle_time = \"200ms\"
 keep_on_modifier = true
 ignore_higher_layer = true
 ignore_encoder = true
+keep_target_layer_keys = true
 ";
         assert!(parse(toml).build_constants(&[]).is_ok());
     }
@@ -765,6 +766,16 @@ ignore_higher_layer = true
 [[behavior.auto_mouse_layer]]
 target_layer = 2
 ignore_encoder = true
+";
+        assert!(parse(toml).build_constants(&[]).is_ok());
+    }
+
+    #[test]
+    fn keep_target_layer_keys_alone_does_not_require_action_subs() {
+        let toml = "\
+[[behavior.auto_mouse_layer]]
+target_layer = 2
+keep_target_layer_keys = true
 ";
         assert!(parse(toml).build_constants(&[]).is_ok());
     }

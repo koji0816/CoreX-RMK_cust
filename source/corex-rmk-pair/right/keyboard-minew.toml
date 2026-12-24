@@ -127,8 +127,8 @@ encoders = [["MouseWheelDown", "MouseWheelUp"], ["AudioVolUp", "AudioVolDown"]]
 [[keymap.layer]]
 name = "Custom 7"
 keys = """
-_ _ _ _ _ _
-_ _ _ _ _ _
+_ MouseBtn4 _ MouseBtn5 _ _
+_ MouseBtn1 MouseBtn3 MouseBtn2 _ _
 _ _ _ _ _ _
 _ _ _ _ _ _
 No No No _

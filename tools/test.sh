@@ -21,3 +21,4 @@ python3 "$COREX_ROOT/tools/check_licenses.py"
 python3 "$COREX_ROOT/tools/verify_release.py"
 "$COREX_ROOT/tools/test_ble.sh"
 "$COREX_ROOT/tools/test_pointing.sh"
+"$COREX_ROOT/tools/test_pointing.sh" paw-ydx

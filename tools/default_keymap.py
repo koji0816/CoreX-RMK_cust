@@ -93,6 +93,13 @@ def generate():
         layout[index] = [['KC_TRNS'] * 7 for _ in range(8)]
         for row, col in [(0,6),(1,6),(2,6),(4,6),(5,6),(7,6)]:
             layout[index][row][col] = 'KC_NO'
+    # Layer 7 (Sniper) keeps mouse buttons directly so clicking in Sniper mode
+    # never drops to typing when AML (Layer 2) expires underneath.
+    layout[7][0][4] = 'KC_BTN4'
+    layout[7][0][2] = 'KC_BTN5'
+    layout[7][1][4] = 'KC_BTN1'
+    layout[7][1][3] = 'KC_BTN3'
+    layout[7][1][2] = 'KC_BTN2'
     # Vial uses [CCW,CW], and CoreX's encoder index is right first.
     encoder = [stock['encoder_layout'][0][1], stock['encoder_layout'][0][0]]
     return {

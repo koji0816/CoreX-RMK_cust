@@ -3,6 +3,7 @@ name: Build Firmware (Rev1.1 Encoder-FPC)
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -23,18 +24,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Cache Cargo and build artifacts
-        uses: actions/cache@v4
+      - name: Cache Cargo registry and flip-link
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             ~/.cargo/bin/flip-link
-            build/target/minew-right
-          key: ${{ runner.os }}-rev11-encoder-fpc-1.95.0-${{ hashFiles('source/Cargo.lock') }}
+          key: ${{ runner.os }}-rev11-encoder-fpc-1.95.0-flip-link-0.1.12-${{ hashFiles('source/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-rev11-encoder-fpc-1.95.0-
+            ${{ runner.os }}-rev11-encoder-fpc-1.95.0-flip-link-0.1.12-
 
       - name: Install build tools
         run: |
@@ -49,13 +49,14 @@ jobs:
       - name: Verify UF2 structure, Vial identity, and storage schema
         run: |
           python3 - <<'PY'
-          import hashlib, json, sys
+          import hashlib, json, re, sys
           from pathlib import Path
 
           root = Path('.').resolve()
           sys.path.insert(0, str(root / 'tools'))
           import verify_release as vr
 
+          version = (root / 'source/corex-rmk-pair/VERSION').read_text().strip()
           uf2s = sorted((root / 'build/firmware').glob('CoreX-Right-rev1.1-Encoder-FPC-*-s140v6.uf2'))
           assert len(uf2s) == 1, f'Expected 1 UF2, found {uf2s}'
           uf2 = uf2s[0]
@@ -67,9 +68,17 @@ jobs:
               'uf2_sha256': hashlib.sha256(uf2.read_bytes()).hexdigest(),
           }
           vr.verify(image, uf2)
-          vr.verify_identity(binary, 'encoder', 'stock-left', (root / 'source/corex-rmk-pair/VERSION').read_text().strip())
+          vr.verify_identity(binary, 'encoder', 'stock-left', version)
           manifest = json.loads((root / 'firmware/manifest.json').read_text())
-          vr.verify_rebuilt_schema(root, root / 'build/target/minew-right', manifest, required=True)
+          target = root / 'build/target/minew-right'
+          vr.verify_rebuilt_schema(root, target, manifest, required=True)
+          metadata = max(
+              (p for p in target.glob('thumbv7em-none-eabihf/release/build/rmk-*/output')
+               if re.fullmatch(r'rmk-[0-9a-f]+', p.parent.name)),
+              key=lambda p: p.stat().st_mtime,
+          ).read_text()
+          vr.require(f'cargo:rustc-env=COREX_FIRMWARE_VERSION={version}\n' in metadata, 'Stale compiled version')
+          vr.require('cargo:rustc-env=COREX_BOARD=minew-r-rev1_1\n' in metadata, 'Stale compiled board')
           print(f'PASS verified {uf2.name} ({len(binary)} bytes, sha256={image["uf2_sha256"]})')
           PY
 
@@ -77,8 +86,11 @@ jobs:
         run: |
           (cd build/firmware && sha256sum CoreX-Right-rev1.1-Encoder-FPC-*-s140v6.uf2 > SHA256SUMS)
           cat build/firmware/SHA256SUMS
+          short_sha=$(git rev-parse --short HEAD)
           {
             echo "## CoreX Right-rev1.1 encoder-fpc (stock-left / s140v6)"
+            echo ""
+            echo "Commit: \`${short_sha}\`"
             echo ""
             echo '```'
             cat build/firmware/SHA256SUMS

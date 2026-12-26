@@ -165,6 +165,7 @@ encoders = [["_", "_"], ["_", "_"]]
 [behavior.morse]
 hold_timeout = "200ms"
 permissive_hold = true
+quick_tap_timeout = "150ms"
 
 
 # Simulator encoder declarations; no hardware is opened.

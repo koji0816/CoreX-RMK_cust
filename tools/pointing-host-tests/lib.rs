@@ -71,6 +71,7 @@ mod ports {
             let mut keys = [[[KeyAction::No; 7]; 8]; 9];
             keys[0][0][0] = KeyAction::Single(Action::LayerOn(3));
             keys[0][0][1] = KeyAction::Single(Action::User(28));
+            keys[3][0][1] = KeyAction::Transparent;
             keys[0][0][2] = KeyAction::Single(Action::LayerOn(7));
             keys[0][0][3] = KeyAction::Single(Action::LayerOn(8));
             keys[0][0][6] = KeyAction::Single(Action::User(8)); // cursor 1/5
@@ -485,6 +486,54 @@ mod ports {
             }
         });
     }
+
+    #[test]
+    fn gesture_suppression_clears_scroll_state_and_blocks_trailing_motion() {
+        let mut fixture = Fixture::new();
+        let keymap = fixture.keymap();
+        let mut keyboard = Keyboard::new(&keymap);
+        let mut controller = PointingModeController::<2>::new(&keymap);
+        block_on(async {
+            // Enter Scroll mode (layer 3) and accumulate 19/20 scroll counts.
+            keyboard.process_inner(KeyboardEvent::key(0, 0, true)).await;
+            assert_eq!(keymap.active_layer(), 3);
+            USB_REPORT_CHANNEL.clear();
+            motion(&mut controller, 0, 0, 19).await;
+            no_report();
+
+            // Hold gesture trigger and flick: consumes motion and calls reset_state().
+            keyboard.process_inner(KeyboardEvent::key(0, 1, true)).await;
+            motion(&mut controller, 0, 80, 0).await;
+            // Release trigger and immediately feed trailing flick motion: must be suppressed.
+            keyboard.process_inner(KeyboardEvent::key(0, 1, false)).await;
+            motion(&mut controller, 0, 0, 20).await;
+            no_report();
+
+            // Drain the queued gesture shortcut and confirm no mouse report leaked.
+            select(keyboard.run(), Timer::after(Duration::from_millis(50))).await;
+            let mut saw_press = false;
+            while let Ok(report) = USB_REPORT_CHANNEL.try_receive() {
+                let Report::KeyboardReport(report) = report else {
+                    panic!("post-gesture trailing motion leaked mouse output");
+                };
+                if report.keycodes.contains(&(HidKeyCode::A as u8)) {
+                    saw_press = true;
+                }
+            }
+            assert!(saw_press, "expected gesture shortcut key press");
+
+            // After the post-gesture suppression window expires, the old 19-count scroll
+            // remainder must be gone: +1 stays silent, and +19 more emits one wheel tick.
+            Timer::after(Duration::from_millis(500)).await;
+            motion(&mut controller, 0, 0, 1).await;
+            no_report();
+            motion(&mut controller, 0, 0, 19).await;
+            assert_eq!(mouse(), (0, 0, -1, 0));
+            no_report();
+
+            keyboard.process_inner(KeyboardEvent::key(0, 0, false)).await;
+        });
+    }
     #[test]
     fn p8_keys_emit_paired_keyboard_and_media_reports() {
         let mut fixture=Fixture::new(); let keymap=fixture.keymap(); let mut keyboard=Keyboard::new(&keymap);
@@ -687,13 +736,20 @@ mod ports {
         block_on(async {
             keyboard.process_inner(KeyboardEvent::key(0, 3, true)).await;
             assert_eq!(keymap.active_layer(), 8);
-            // Use 21 then -22 on each axis so the +1 remainder left by the first tap
-            // (21 - 20 = +1) is exceeded in the opposite direction (+1 - 22 = -21, |-21| > 20).
+            // With CARET_THRESHOLD = 40, a 25-count nudge stays below threshold (previously 20).
+            USB_REPORT_CHANNEL.clear();
+            motion(&mut controller, 0, 0, 25).await;
+            select(keyboard.run(), Timer::after(Duration::from_millis(20))).await;
+            no_report();
+            motion(&mut controller, 0, 0, -25).await;
+            no_report();
+            // Use 41 then -42 on each axis so the +1 remainder left by the first tap
+            // (41 - 40 = +1) is exceeded in the opposite direction (+1 - 42 = -41, |-41| > 40).
             for (dx, dy, expected) in [
-                (0, 21, HidKeyCode::Up),
-                (0, -22, HidKeyCode::Down),
-                (21, 0, HidKeyCode::Left),
-                (-22, 0, HidKeyCode::Right),
+                (0, 41, HidKeyCode::Up),
+                (0, -42, HidKeyCode::Down),
+                (41, 0, HidKeyCode::Left),
+                (-42, 0, HidKeyCode::Right),
             ] {
                 USB_REPORT_CHANNEL.clear();
                 motion(&mut controller, 0, dx, dy).await;

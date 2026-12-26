@@ -42,7 +42,7 @@ impl<'a> Remote<'a> {
             }.with_axis_lock(true)),
             7 => PointingMode::Sniper(SniperConfig{multiplier:1,divisor:3,invert_x:false,invert_y:false}),
             8 => PointingMode::Caret(CaretConfig{
-                disable_x:false,disable_y:false,invert_x:true,invert_y:true,threshold:20,
+                disable_x:false,disable_y:false,invert_x:true,invert_y:true,threshold:40,
                 keycode_up:HidKeyCode::Up,keycode_down:HidKeyCode::Down,
                 keycode_left:HidKeyCode::Left,keycode_right:HidKeyCode::Right,
             }),
@@ -68,8 +68,9 @@ impl<'a> Remote<'a> {
             if link::kind()==0 || !(-128..=127).contains(&x) || !(-128..=127).contains(&y){return;}
             let (mode,cursor_gain)=self.refresh_mode();
             let (gx,gy)=crate::paw_wire::gesture_motion(x,y);
-            if gesture::consume_motion(self.map,gx,gy){
+            if gesture::consume_motion(self.map,gx,gy) || gesture::is_suppressing_motion() {
                 self.scale.reset();
+                self.ball.reset_state();
                 return;
             }
             match mode {

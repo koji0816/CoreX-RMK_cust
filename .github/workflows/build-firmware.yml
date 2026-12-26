@@ -79,7 +79,11 @@ jobs:
           ).read_text()
           vr.require(f'cargo:rustc-env=COREX_FIRMWARE_VERSION={version}\n' in metadata, 'Stale compiled version')
           vr.require('cargo:rustc-env=COREX_BOARD=minew-r-rev1_1\n' in metadata, 'Stale compiled board')
-          print(f'PASS verified {uf2.name} ({len(binary)} bytes, sha256={image["uf2_sha256"]})')
+          flash_limit = 0xB0000 - 0x26000
+          free_bytes = 0xB0000 - (0x26000 + len(binary))
+          print(f'Flash usage: {len(binary)} / {flash_limit} bytes ({free_bytes} bytes free)')
+          vr.require(free_bytes >= 4096, f'Insufficient flash headroom: {free_bytes} bytes free (< 4096)')
+          print(f'PASS verified {uf2.name} ({len(binary)} bytes, free={free_bytes} bytes, sha256={image["uf2_sha256"]})')
           PY
 
       - name: Generate checksums and job summary
@@ -87,10 +91,15 @@ jobs:
           (cd build/firmware && sha256sum CoreX-Right-rev1.1-Encoder-FPC-*-s140v6.uf2 > SHA256SUMS)
           cat build/firmware/SHA256SUMS
           short_sha=$(git rev-parse --short HEAD)
+          set -- build/firmware/CoreX-Right-rev1.1-Encoder-FPC-*-s140v6.bin
+          bin_bytes=$(wc -c < "$1" | tr -d ' ')
+          flash_limit=$((0xB0000 - 0x26000))
+          free_bytes=$((0xB0000 - (0x26000 + bin_bytes)))
           {
             echo "## CoreX Right-rev1.1 encoder-fpc (stock-left / s140v6)"
             echo ""
             echo "Commit: \`${short_sha}\`"
+            echo "Flash usage: \`${bin_bytes}\` / \`${flash_limit}\` bytes (\`${free_bytes}\` bytes free)"
             echo ""
             echo '```'
             cat build/firmware/SHA256SUMS

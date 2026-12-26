@@ -12,7 +12,7 @@ const SCROLL_LAYER: u8 = 3;
 const SNIPER_LAYER: u8 = 7;
 const CARET_LAYER: u8 = 8;
 const SNIPER_DIVISOR: u8 = 3;
-const CARET_THRESHOLD: i16 = 20;
+const CARET_THRESHOLD: i16 = 40;
 
 fn mode_for_layer(layer: u8, scroll_divisor: u8, invert_x: bool, invert_y: bool) -> PointingMode {
     match layer {
@@ -186,8 +186,13 @@ impl<'a, const N: usize> PointingModeController<'a, N> {
             .find(|axis| matches!(axis.axis, Axis::Y))
             .map_or(0, |axis| axis.value);
         let (gesture_x, gesture_y) = crate::paw_wire::gesture_motion(raw_x, raw_y);
-        if gesture::consume_motion(self.keymap, gesture_x, gesture_y) {
+        if gesture::consume_motion(self.keymap, gesture_x, gesture_y)
+            || gesture::is_suppressing_motion()
+        {
             self.reset_scales();
+            for output in &mut self.outputs {
+                output.reset_state();
+            }
             return;
         }
         match self.last[device_id] {

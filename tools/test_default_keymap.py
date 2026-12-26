@@ -121,7 +121,7 @@ class DefaultKeymapTests(unittest.TestCase):
             'deactivate_on_key': True,
             'reset_timeout_on_key': True,
             'stay_until_mouse_key': True,
-            'post_click_timeout': '250ms',
+            'post_click_timeout': '450ms',
             'prior_idle_time': '200ms',
             'keep_on_modifier': True,
             'ignore_higher_layer': True,
@@ -138,6 +138,7 @@ class DefaultKeymapTests(unittest.TestCase):
                 entries = cfg['behavior']['auto_mouse_layer']
                 self.assertEqual(len(entries), 1)
                 self.assertEqual(entries[0], expected_aml)
+                self.assertEqual(cfg['behavior']['morse']['quick_tap_timeout'], '150ms')
                 self.assertGreaterEqual(cfg['event']['action']['subs'], 1)
                 self.assertGreaterEqual(cfg['event']['sleep_state']['subs'], 5)
 
@@ -189,6 +190,7 @@ class DefaultKeymapTests(unittest.TestCase):
         self.assertEqual(self.layers[0][7][4], 'LT4(KC_LANG1)')
         self.assertEqual(self.config['behavior']['morse']['hold_timeout'], '200ms')
         self.assertTrue(self.config['behavior']['morse']['permissive_hold'])
+        self.assertEqual(self.config['behavior']['morse']['quick_tap_timeout'], '150ms')
         self.assertEqual(self.layers[0][3][3], 'LT6(KC_F13)')
         for layer in self.layers:
             for row in layer:

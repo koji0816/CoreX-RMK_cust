@@ -2,7 +2,7 @@ keyboard = "boards/corex-language-thumbs.toml"
 
 [[test]]
 name = "tap_right_layer_sends_f13"
-steps = [{ tap = { pos = [3, 4], duration = 30 } }]
+steps = [{ tap = { pos = [3, 4], duration = 30 } }, { delay = 300 }]
 expect = [["F13"], []]
 
 [[test]]

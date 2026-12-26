@@ -24,7 +24,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use heapless::Vec;
 use rmk_macro::processor;
-use rmk_types::action::Action;
+use rmk_types::action::{Action, KeyboardAction};
 use rmk_types::keycode::{HidKeyCode, KeyCode};
 use rmk_types::modifier::ModifierCombination;
 
@@ -147,7 +147,7 @@ impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
         // before the control wake. No await occurs between this and activation.
         if !AUTO_MOUSE_LAYER_ENABLED.load(Ordering::Acquire)
             || AUTO_MOUSE_LAYER_SUPPRESSED.load(Ordering::Acquire)
-            || crate::input_device::pointing::gesture::is_active()
+            || crate::input_device::pointing::gesture::is_suppressing_motion()
         {
             return;
         }
@@ -219,6 +219,12 @@ impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
 }
 
 const MAX_HELD_KEYS: usize = 8;
+
+/// CoreX trackball gesture hold trigger (`Action::User(28)`).
+/// When explicitly resolved on the AML target layer with `keep_target_layer_keys`,
+/// holding/releasing it behaves like a mouse click so AML arms `post_click_timeout`
+/// on release instead of staying pinned indefinitely.
+const COREX_GESTURE_TRIGGER_USER_ID: u8 = 28;
 
 /// Tracks currently held mouse keys and exempted modifiers across press/release pairs.
 #[derive(Clone, Debug, Default)]
@@ -302,7 +308,7 @@ enum KeyClass {
     KeepModifier,
     /// Key or modifier explicitly exempted via `extra_mouse_keys` (or empty `Action::Modifier`).
     ExtraKey,
-    /// Unclassifiable action (layer switches, macros, Again/Repeat, GraveEscape, User, etc.).
+    /// Unclassifiable action (layer switches, Again/Repeat, GraveEscape, User, etc.).
     Unclassifiable,
     /// Ignored non-click encoder (`ignore_encoder == true`) or macro (`KeyboardEventPos::Macro`)
     /// event. Leaves AML untouched and never updates `last_typing_key_at`.
@@ -540,9 +546,13 @@ fn is_mouse_button(hid: HidKeyCode) -> bool {
 
 /// Classify a resolved [`Action`] for a given [`AutoMouseLayerConfig`].
 ///
-/// Actions that emit no single keycode/modifier set (layer switches, macros,
+/// Actions that emit no single keycode/modifier set (layer switches,
 /// `Again`/`Repeat`, `GraveEscape`, `User`, ...) are [`KeyClass::Unclassifiable`]:
 /// they never deactivate the layer and never update `last_typing_key_at`.
+/// Macro triggers (`Action::TriggerMacro`) and `CapsWordToggle` are classified as
+/// [`KeyClass::NonMouse`] so typing macros and CapsWord exit AML when
+/// `deactivate_on_key` is enabled (while macros explicitly bound on `target_layer`
+/// remain promoted by `keep_target_layer_keys`).
 fn classify_action(cfg: &AutoMouseLayerConfig, action: Action) -> KeyClass {
     match action {
         // The repeated keycode is unknown here; treat as unclassifiable
@@ -596,6 +606,7 @@ fn classify_action(cfg: &AutoMouseLayerConfig, action: Action) -> KeyClass {
                 KeyClass::Unclassifiable
             }
         }
+        Action::TriggerMacro(_) | Action::KeyboardControl(KeyboardAction::CapsWordToggle) => KeyClass::NonMouse,
         _ => KeyClass::Unclassifiable,
     }
 }
@@ -652,16 +663,21 @@ fn action_step_with_layer_check(
 
         for i in 0..entries.len() {
             let mut class = classify_event(&entries[i].config, pos, action);
-            if matches!(class, KeyClass::NonMouse)
-                && entries[i].self_activated
+            if entries[i].self_activated
                 && entries[i].config.keep_target_layer_keys
                 && is_defined_on_target_layer(entries[i].config.target_layer, pos)
             {
-                class = if matches!(action, Action::Modifier(_)) {
-                    KeyClass::ExtraKey
-                } else {
-                    KeyClass::MouseClick
-                };
+                if matches!(class, KeyClass::NonMouse) {
+                    class = if matches!(action, Action::Modifier(_)) {
+                        KeyClass::ExtraKey
+                    } else {
+                        KeyClass::MouseClick
+                    };
+                } else if matches!(class, KeyClass::Unclassifiable)
+                    && matches!(action, Action::User(COREX_GESTURE_TRIGGER_USER_ID))
+                {
+                    class = KeyClass::MouseClick;
+                }
             }
             match class {
                 KeyClass::NonMouse => {
@@ -1581,11 +1597,12 @@ mod tests {
 
     #[test]
     fn keypress_step_keeps_layer_active_for_non_key_actions() {
-        // Layer switches, macros, and one-shot modifiers emit no keycode and
+        // Layer switches, user keys, and one-shot modifiers emit no keycode and
         // must never deactivate; the timeout path handles clearing.
         for action in [
             Action::LayerOn(2),
-            Action::TriggerMacro(0),
+            Action::User(0),
+            Action::KeyboardControl(KeyboardAction::ComboToggle),
             Action::OneShotModifier(ModifierCombination::LCTRL),
         ] {
             let mut entries = [holding_entry_with_deactivate(3, &[])];
@@ -1594,6 +1611,23 @@ mod tests {
             assert!(
                 entries[0].self_activated,
                 "{:?} should not clear self_activated",
+                action
+            );
+        }
+    }
+
+    #[test]
+    fn keypress_step_deactivates_on_trigger_macro_and_caps_word_toggle() {
+        for action in [
+            Action::TriggerMacro(0),
+            Action::KeyboardControl(KeyboardAction::CapsWordToggle),
+        ] {
+            let mut entries = [holding_entry_with_deactivate(3, &[])];
+            let released = keypress_step(&mut entries, action, at(2000));
+            assert_eq!(released.as_slice(), &[3], "{:?} should release layer", action);
+            assert!(
+                !entries[0].self_activated,
+                "{:?} should clear self_activated",
                 action
             );
         }
@@ -2137,7 +2171,6 @@ mod tests {
             (4, Action::Key(KeyCode::Hid(HidKeyCode::F13))),
             (5, Action::LayerOn(3)),
             (6, Action::User(0)),
-            (7, Action::TriggerMacro(0)),
         ] {
             action_step(&mut entries, &mut held, press_at(action, 0, col), at(1000));
             assert_eq!(
@@ -2817,7 +2850,7 @@ mod tests {
         ];
         let mut data: KeymapData<1, 5, 4> = KeymapData::new(layers);
         let positional = PositionalConfig::<1, 5>::default();
-        let keymap = embassy_futures::block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        let keymap = crate::test_support::test_block_on(KeyMap::new(&mut data, &mut behavior, &positional));
         gesture::configure(gesture::Config {
             trigger_user: 28,
             cells: [(0, 0, 0), (0, 0, 1), (0, 0, 2), (0, 0, 3), (0, 0, 4)],
@@ -2830,43 +2863,74 @@ mod tests {
         let trigger_press = KeyboardEvent::key(0, 0, true);
         let trigger_release = KeyboardEvent::key(0, 0, false);
 
-        // Start a gesture session: AML must ignore pointing motion while active.
-        gesture::action(&keymap, Action::User(28), trigger_press);
-        assert!(gesture::is_active());
-        embassy_futures::block_on(runner.on_pointing_event(motion));
-        assert!(!keymap.is_layer_active(2), "active gesture must suppress AML activation");
-        assert!(!runner.entries[0].self_activated);
+        crate::test_support::test_block_on(async {
+            // Start a gesture session: AML must ignore pointing motion while active.
+            gesture::action(&keymap, Action::User(28), trigger_press);
+            assert!(gesture::is_active());
+            assert!(gesture::is_suppressing_motion());
+            runner.on_pointing_event(motion).await;
+            assert!(!keymap.is_layer_active(2), "active gesture must suppress AML activation");
+            assert!(!runner.entries[0].self_activated);
 
-        // Even after a flick fires while the gesture key is still held, AML remains suppressed.
-        assert!(gesture::consume_motion(&keymap, 100, 0));
-        assert!(gesture::is_active());
-        embassy_futures::block_on(runner.on_pointing_event(motion));
-        assert!(!keymap.is_layer_active(2), "post-flick held gesture must keep suppressing AML");
+            // Even after a flick fires while the gesture key is still held, AML remains suppressed.
+            assert!(gesture::consume_motion(&keymap, 100, 0));
+            assert!(gesture::is_active());
+            runner.on_pointing_event(motion).await;
+            assert!(!keymap.is_layer_active(2), "post-flick held gesture must keep suppressing AML");
 
-        // Releasing the gesture key immediately resumes AML activation on next motion.
-        gesture::release(trigger_release);
-        assert!(!gesture::is_active());
-        embassy_futures::block_on(runner.on_pointing_event(motion));
-        assert!(keymap.is_layer_active(2), "motion after gesture release must activate AML");
-        assert!(runner.entries[0].self_activated);
+            // Releasing the gesture key holds motion suppression for 60ms so trailing
+            // flick frames do not spuriously activate AML.
+            gesture::release(trigger_release);
+            assert!(!gesture::is_active());
+            assert!(gesture::is_suppressing_motion());
+            runner.on_pointing_event(motion).await;
+            assert!(
+                !keymap.is_layer_active(2),
+                "trailing motion within post-gesture suppression window must not activate AML"
+            );
+            Timer::after_millis(gesture::POST_GESTURE_SUPPRESS_MS - 1).await;
+            runner.on_pointing_event(motion).await;
+            assert!(
+                !keymap.is_layer_active(2),
+                "motion at 59ms post-release must still be suppressed"
+            );
 
-        // Starting a gesture while AML is already active ignores motion without deactivating AML.
-        let post_click_deadline = at(50_000);
-        runner.entries[0].clicked = true;
-        runner.entries[0].deadline = Some(post_click_deadline);
-        gesture::action(&keymap, Action::User(28), trigger_press);
-        assert!(gesture::is_active());
-        embassy_futures::block_on(runner.on_pointing_event(motion));
-        assert!(keymap.is_layer_active(2));
-        assert!(runner.entries[0].clicked);
-        assert_eq!(runner.entries[0].deadline, Some(post_click_deadline));
+            // After the 60ms window expires, motion activates AML normally.
+            Timer::after_millis(1).await;
+            assert!(!gesture::is_suppressing_motion());
+            runner.on_pointing_event(motion).await;
+            assert!(keymap.is_layer_active(2), "motion after suppression window must activate AML");
+            assert!(runner.entries[0].self_activated);
 
-        // Cancelling the gesture immediately resumes normal motion handling.
-        gesture::cancel();
-        assert!(!gesture::is_active());
-        embassy_futures::block_on(runner.on_pointing_event(motion));
-        assert!(!runner.entries[0].clicked);
-        assert!(runner.entries[0].deadline.is_none());
+            // Starting and releasing a gesture while AML is already active ignores trailing
+            // motion during the 60ms window without cancelling post_click_timeout.
+            let post_click_deadline = Instant::now() + Duration::from_millis(50_000);
+            runner.entries[0].clicked = true;
+            runner.entries[0].deadline = Some(post_click_deadline);
+            gesture::action(&keymap, Action::User(28), trigger_press);
+            assert!(gesture::is_active());
+            runner.on_pointing_event(motion).await;
+            assert!(keymap.is_layer_active(2));
+            assert!(runner.entries[0].clicked);
+            assert_eq!(runner.entries[0].deadline, Some(post_click_deadline));
+
+            gesture::release(trigger_release);
+            assert!(gesture::is_suppressing_motion());
+            runner.on_pointing_event(motion).await;
+            assert!(runner.entries[0].clicked);
+            assert_eq!(
+                runner.entries[0].deadline,
+                Some(post_click_deadline),
+                "post-release suppressed motion must not cancel post_click_timeout"
+            );
+
+            // Cancelling the gesture clears post-release suppression immediately.
+            gesture::cancel();
+            assert!(!gesture::is_suppressing_motion());
+            runner.on_pointing_event(motion).await;
+            assert!(!runner.entries[0].clicked);
+            assert!(runner.entries[0].deadline.is_none());
+        });
     }
 
     #[test]
@@ -3216,5 +3280,136 @@ mod tests {
             assert!(held.is_empty());
             assert_eq!(entries[0].deadline, Some(at(1_600)));
         }
+    }
+
+    #[test]
+    fn keep_target_layer_keys_promotes_gesture_user28_to_mouse_click_only() {
+        let mut entry = corex_style_entry();
+        entry.config = entry.config.with_keep_target_layer_keys();
+        let mut entries = [entry];
+        let mut held = HeldKeys::default();
+        let k_pos = KeyboardEventPos::key_pos(3, 1);
+        let other_l2_pos = KeyboardEventPos::key_pos(4, 1);
+        let defined_on_l2 =
+            |layer: u8, pos: KeyboardEventPos| layer == 2 && (pos == k_pos || pos == other_l2_pos);
+
+        pointing_step(&mut entries, 0, at(1_000), true, &held);
+        assert!(entries[0].self_activated);
+        assert!(!entries[0].clicked);
+        assert!(entries[0].deadline.is_none());
+
+        // Holding User(28) bound on target_layer (K) behaves as MouseClick: keeps AML active
+        // while held and arms post_click_timeout on release instead of staying pinned.
+        let k_press = ActionEvent {
+            keyboard_event: KeyboardEvent::key(1, 3, true),
+            action: Action::User(COREX_GESTURE_TRIGGER_USER_ID),
+        };
+        let released =
+            action_step_with_layer_check(&mut entries, &mut held, k_press, at(1_100), defined_on_l2);
+        assert!(released.is_empty());
+        assert!(entries[0].self_activated);
+        assert!(entries[0].clicked);
+        assert!(entries[0].deadline.is_none());
+        assert!(!held.is_empty());
+
+        let k_release = ActionEvent {
+            keyboard_event: KeyboardEvent::key(1, 3, false),
+            action: Action::User(COREX_GESTURE_TRIGGER_USER_ID),
+        };
+        action_step_with_layer_check(&mut entries, &mut held, k_release, at(1_250), defined_on_l2);
+        assert!(entries[0].self_activated);
+        assert!(held.is_empty());
+        assert_eq!(entries[0].deadline, Some(at(1_500)));
+        assert_eq!(timeout_step(&mut entries, at(1_500), &held).as_slice(), &[2]);
+
+        // Re-activate AML and verify other Action::User keys on target_layer stay Unclassifiable.
+        pointing_step(&mut entries, 0, at(2_000), true, &held);
+        let other_user_press = ActionEvent {
+            keyboard_event: KeyboardEvent::key(1, 4, true),
+            action: Action::User(12),
+        };
+        let released = action_step_with_layer_check(
+            &mut entries,
+            &mut held,
+            other_user_press,
+            at(2_100),
+            defined_on_l2,
+        );
+        assert!(released.is_empty());
+        assert!(entries[0].self_activated);
+        assert!(!entries[0].clicked);
+        assert!(held.is_empty());
+        assert!(entries[0].deadline.is_none());
+    }
+
+    #[test]
+    fn trigger_macro_and_caps_word_deactivate_aml_unless_target_layer_macro_kept() {
+        let mut entry = corex_style_entry();
+        entry.config = entry.config.with_keep_target_layer_keys();
+        let mut entries = [entry];
+        let mut held = HeldKeys::default();
+        let l2_macro_pos = KeyboardEventPos::key_pos(2, 0);
+        let defined_on_l2 = |layer: u8, pos: KeyboardEventPos| layer == 2 && pos == l2_macro_pos;
+
+        // 1. TriggerMacro explicitly bound on target_layer with keep_target_layer_keys stays in AML
+        // and arms post_click_timeout on release.
+        pointing_step(&mut entries, 0, at(1_000), true, &held);
+        let l2_macro_press = ActionEvent {
+            keyboard_event: KeyboardEvent::key(0, 2, true),
+            action: Action::TriggerMacro(0),
+        };
+        let l2_macro_release = ActionEvent {
+            keyboard_event: KeyboardEvent::key(0, 2, false),
+            action: Action::TriggerMacro(0),
+        };
+        assert!(action_step_with_layer_check(
+            &mut entries,
+            &mut held,
+            l2_macro_press,
+            at(1_100),
+            defined_on_l2,
+        )
+        .is_empty());
+        assert!(entries[0].self_activated);
+        assert!(entries[0].clicked);
+        action_step_with_layer_check(
+            &mut entries,
+            &mut held,
+            l2_macro_release,
+            at(1_150),
+            defined_on_l2,
+        );
+        assert_eq!(entries[0].deadline, Some(at(1_400)));
+
+        // 2. TriggerMacro NOT on target_layer (e.g. L0/L4 typing macro) deactivates AML immediately.
+        let base_macro_press = ActionEvent {
+            keyboard_event: KeyboardEvent::key(0, 4, true),
+            action: Action::TriggerMacro(1),
+        };
+        let released = action_step_with_layer_check(
+            &mut entries,
+            &mut held,
+            base_macro_press,
+            at(1_200),
+            defined_on_l2,
+        );
+        assert_eq!(released.as_slice(), &[2]);
+        assert!(!entries[0].self_activated);
+
+        // 3. CapsWordToggle deactivates AML immediately.
+        pointing_step(&mut entries, 0, at(2_000), true, &held);
+        let caps_word_press = ActionEvent {
+            keyboard_event: KeyboardEvent::key(1, 0, true),
+            action: Action::KeyboardControl(KeyboardAction::CapsWordToggle),
+        };
+        let released = action_step_with_layer_check(
+            &mut entries,
+            &mut held,
+            caps_word_press,
+            at(2_100),
+            defined_on_l2,
+        );
+        assert_eq!(released.as_slice(), &[2]);
+        assert!(!entries[0].self_activated);
     }
 }

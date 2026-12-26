@@ -182,6 +182,78 @@ mod tests {
             }
         });
     }
+
+    #[cfg(not(any(feature = "display", feature = "dfu_split")))]
+    #[test]
+    fn suppresses_layer_and_indicator_downlink_without_display_feature() {
+        use core::cell::RefCell;
+
+        use embassy_futures::select::{Either, select};
+        use embassy_time::Timer;
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum Sent {
+            ConnectionStatus,
+            SleepState(bool),
+            Layer(u8),
+            KeyboardIndicator(u8),
+            Other,
+        }
+
+        struct RecordingPeer<'a> {
+            sent: &'a RefCell<std::vec::Vec<Sent>>,
+        }
+        impl super::SplitWriter for RecordingPeer<'_> {
+            async fn write(
+                &mut self,
+                message: &super::SplitMessage,
+            ) -> Result<usize, super::SplitDriverError> {
+                let tag = match message {
+                    super::SplitMessage::ConnectionStatus(_) => Sent::ConnectionStatus,
+                    super::SplitMessage::SleepState(s) => Sent::SleepState(*s),
+                    super::SplitMessage::Layer(l) => Sent::Layer(*l),
+                    super::SplitMessage::KeyboardIndicator(bits) => Sent::KeyboardIndicator(*bits),
+                    _ => Sent::Other,
+                };
+                self.sent.borrow_mut().push(tag);
+                Ok(1)
+            }
+        }
+        impl super::SplitReader for RecordingPeer<'_> {
+            async fn read(&mut self) -> Result<super::SplitMessage, super::SplitDriverError> {
+                core::future::pending().await
+            }
+        }
+
+        crate::test_support::test_block_on(async {
+            let sent = RefCell::new(std::vec::Vec::new());
+            let manager = super::PeripheralManager::new(
+                RecordingPeer { sent: &sent },
+                0,
+                super::PeripheralMatrixConfig {
+                    rows: 1,
+                    cols: 1,
+                    row_offset: 0,
+                    col_offset: 0,
+                },
+            );
+            let script = async {
+                Timer::after_millis(5).await;
+                crate::event::publish_event(crate::event::LayerChangeEvent::new(2));
+                crate::event::publish_event(crate::event::LedIndicatorEvent::new(
+                    rmk_types::led_indicator::LedIndicator::from_bits(0x02),
+                ));
+                crate::event::publish_event(crate::event::SleepStateEvent::new(true));
+                Timer::after_millis(10).await;
+            };
+            assert!(matches!(select(manager.run(), script).await, Either::Second(())));
+            assert_eq!(
+                *sent.borrow(),
+                [Sent::ConnectionStatus, Sent::SleepState(true)],
+                "without `display`, Layer and KeyboardIndicator must not be sent over split BLE"
+            );
+        });
+    }
 }
 
 /// PeripheralManager runs in central.
@@ -253,7 +325,9 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
             return;
         }
 
+        #[cfg(feature = "display")]
         let mut indicator_sub = crate::event::LedIndicatorEvent::subscriber();
+        #[cfg(feature = "display")]
         let mut layer_sub = crate::event::LayerChangeEvent::subscriber();
         // Subscribe before the initial send so any change racing past the
         // snapshot is still delivered to us.
@@ -287,17 +361,26 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
                 clear_remote_peer(&mut self.transceiver).await;
                 return;
             }
-            // Use select_biased_with_feature to handle feature-gated subscriber arms
-            let next_event_to_peri = async {
-                crate::select_biased_with_feature! {
+            // Use select_biased_with_feature to handle feature-gated subscriber arms.
+            // Layer and LED indicator updates are only forwarded to peripherals when
+            // `display` is enabled, avoiding waking displayless peripherals on every
+            // layer or lock-LED transition.
+            #[cfg(feature = "display")]
+            let display_event = async {
+                crate::futures::select_biased! {
                     e = indicator_sub.next_event().fuse() => SplitMessage::KeyboardIndicator(e.0.into_bits()),
                     e = layer_sub.next_event().fuse() => SplitMessage::Layer(e.0),
+                    e = wpm_sub.next_event().fuse() => SplitMessage::Wpm(e.0),
+                    e = modifier_sub.next_event().fuse() => SplitMessage::Modifier(e.modifier.into_bits()),
+                }
+            };
+            let next_event_to_peri = async {
+                crate::select_biased_with_feature! {
                     e = connection_sub.next_event().fuse() => SplitMessage::ConnectionStatus(e.0),
                     with_feature("_ble"): _ = super::ble::central::wait_for_link_reset(self.id).fuse() => SplitMessage::ClearPeer,
                     with_feature("corex_modules"): data = super::modules::downlink().fuse() => SplitMessage::CorexModule(data),
                     e = sleep_sub.next_event().fuse() => SplitMessage::SleepState(e.0),
-                    with_feature("display"): e = wpm_sub.next_event().fuse() => SplitMessage::Wpm(e.0),
-                    with_feature("display"): e = modifier_sub.next_event().fuse() => SplitMessage::Modifier(e.modifier.into_bits()),
+                    with_feature("display"): msg = display_event.fuse() => msg,
                 }
             };
 

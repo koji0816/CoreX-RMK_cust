@@ -539,7 +539,7 @@ impl ScrollAxisLock {
     /// Pause duration after which an active axis lock releases automatically.
     const IDLE_RESET: Duration = Duration::from_millis(200);
     /// Minimum cumulative counts on the dominant axis before latching the lock.
-    const LOCK_THRESHOLD: u32 = 4;
+    const LOCK_THRESHOLD: u32 = 6;
     /// Cumulative strongly-dominant cross-axis counts required to switch axes without pausing.
     const BREAKOUT_THRESHOLD: u32 = 24;
 
@@ -627,7 +627,7 @@ impl ScrollAxisLock {
                         return (x, 0);
                     }
                 } else {
-                    self.opposing_energy = 0;
+                    self.opposing_energy = self.opposing_energy.saturating_sub(ay);
                 }
                 accumulator.reset_x();
                 (0, y)
@@ -642,7 +642,7 @@ impl ScrollAxisLock {
                         return (0, y);
                     }
                 } else {
-                    self.opposing_energy = 0;
+                    self.opposing_energy = self.opposing_energy.saturating_sub(ax);
                 }
                 accumulator.reset_y();
                 (x, 0)
@@ -701,11 +701,20 @@ impl<'a> PointingProcessor<'a> {
         }
     }
 
+    /// Reset fractional motion accumulator and scroll axis lock state
+    /// without changing the current pointing mode.
+    pub fn reset_state(&mut self) {
+        self.accumulator.reset();
+        self.scroll_axis_lock.reset();
+    }
+
     /// Set the pointing mode
     pub fn set_pointing_mode(&mut self, mode: PointingMode) -> &mut Self {
         if self.current_mode != mode {
-            self.accumulator.reset();
-            self.scroll_axis_lock.reset();
+            if matches!(self.current_mode, PointingMode::Caret(_)) && !matches!(mode, PointingMode::Caret(_)) {
+                gesture::cancel();
+            }
+            self.reset_state();
             self.current_mode = mode;
         }
         self
@@ -872,11 +881,17 @@ fn compute_caret_taps(
     accumulator: &mut MotionAccumulator,
     cfg: &CaretConfig,
 ) -> Option<(HidKeyCode, u8)> {
+    if cfg.threshold <= 0 {
+        return None;
+    }
+    let threshold = cfg.threshold as u16;
     let divisor_x = if cfg.disable_x { 0 } else { 1 };
     let divisor_y = if cfg.disable_y { 0 } else { 1 };
     let (mut dx, mut dy) = accumulator.accumulate_persistent(x, y, (1, divisor_x), (1, divisor_y));
 
-    if (dx.abs() + dy.abs()) <= cfg.threshold {
+    let ax = dx.unsigned_abs();
+    let ay = dy.unsigned_abs();
+    if ax < threshold && ay < threshold {
         return None;
     }
 
@@ -884,7 +899,7 @@ fn compute_caret_taps(
         X,
         Y,
     }
-    let axis = if dx.abs() >= dy.abs() {
+    let axis = if ax >= ay {
         MovementAxis::X
     } else {
         MovementAxis::Y
@@ -902,33 +917,33 @@ fn compute_caret_taps(
         },
     };
 
+    // Drop the non-dominant axis so stale samples cannot bleed in.
+    match axis {
+        MovementAxis::X => accumulator.reset_y(),
+        MovementAxis::Y => accumulator.reset_x(),
+    }
+
     // Each tap reduces the running total on the dominant axis by `threshold`.
-    // The number of iterations is the tap count.
+    // Because the dominant axis starts at `>= threshold` (L-infinity norm),
+    // each reduction moves toward zero without opposite-sign overshoot debt.
     let mut count: u8 = 0;
-    while (dx.abs() + dy.abs()) > cfg.threshold {
+    loop {
+        let dominant_abs = match axis {
+            MovementAxis::X => dx.unsigned_abs(),
+            MovementAxis::Y => dy.unsigned_abs(),
+        };
+        if dominant_abs < threshold {
+            break;
+        }
         let (reduce_x, reduce_y) = match axis {
-            MovementAxis::X => {
-                let r = if dx > 0 { -cfg.threshold } else { cfg.threshold };
-                accumulator.reset_y(); //  non-dominant axis
-                (r, 0)
-            }
-            MovementAxis::Y => {
-                let r = if dy > 0 { -cfg.threshold } else { cfg.threshold };
-                accumulator.reset_x(); //  non-dominant axis
-                (0, r)
-            }
+            MovementAxis::X => (if dx > 0 { -cfg.threshold } else { cfg.threshold }, 0),
+            MovementAxis::Y => (0, if dy > 0 { -cfg.threshold } else { cfg.threshold }),
         };
         (dx, dy) = accumulator.accumulate_persistent(reduce_x, reduce_y, (1, divisor_x), (1, divisor_y));
         count = count.saturating_add(1);
         if count == u8::MAX {
             break; // safety break to prevent infinite loop
         }
-    }
-
-    // Drop the non-dominant axis so stale samples cannot bleed in.
-    match axis {
-        MovementAxis::X => accumulator.reset_y(),
-        MovementAxis::Y => accumulator.reset_x(),
     }
 
     if count == 0 { None } else { Some((keycode, count)) }
@@ -1550,11 +1565,43 @@ mod tests {
     #[test]
     fn test_compute_caret_taps_sub_threshold_accumulates_across_calls() {
         let mut a = acc();
-        // 3 calls of (20, 20): total grows (20,20)→(40,40)→(60,60)
-        assert!(compute_caret_taps(20, 20, &mut a, &cfg()).is_none()); // 40
-        assert!(compute_caret_taps(20, 20, &mut a, &cfg()).is_none()); // 80
-        // 3rd call: |60|+|60|=120 > 100 → tap
+        // L-infinity norm: 4 calls of (20, 20) stay below 100 on both axes
+        for _ in 0..4 {
+            assert!(compute_caret_taps(20, 20, &mut a, &cfg()).is_none());
+        }
+        assert_eq!(a.remainder_x, 80);
+        assert_eq!(a.remainder_y, 80);
+        // 5th call reaches (100, 100): fires 1 Right tap with zero remainder debt
         assert_eq!(compute_caret_taps(20, 20, &mut a, &cfg()), Some((HidKeyCode::Right, 1)));
+        assert_eq!(a.remainder_x, 0);
+        assert_eq!(a.remainder_y, 0);
+    }
+
+    #[test]
+    fn test_compute_caret_taps_diagonal_has_no_overshoot_debt() {
+        let mut a = acc();
+        let mut c = cfg();
+        c.threshold = 20;
+        // Under L1, |12|+|11|=23 > 20 would fire Right and leave remainder_x = -8 debt.
+        // Under L-infinity, neither axis reached 20 so no premature tap fires.
+        assert!(compute_caret_taps(12, 11, &mut a, &c).is_none());
+        assert_eq!((a.remainder_x, a.remainder_y), (12, 11));
+
+        // Nudging another (8, 7) reaches (20, 18) -> 1 Right tap, zero debt.
+        assert_eq!(compute_caret_taps(8, 7, &mut a, &c), Some((HidKeyCode::Right, 1)));
+        assert_eq!((a.remainder_x, a.remainder_y), (0, 0));
+    }
+
+    #[test]
+    fn test_compute_caret_taps_handles_i16_min_and_non_positive_threshold() {
+        let mut a = acc();
+        let mut c = cfg();
+        c.threshold = 0;
+        assert!(compute_caret_taps(100, 0, &mut a, &c).is_none());
+
+        c.threshold = 100;
+        let result = compute_caret_taps(i16::MIN, 0, &mut a, &c);
+        assert_eq!(result, Some((HidKeyCode::Left, u8::MAX)));
     }
 
     #[test]
@@ -1585,11 +1632,13 @@ mod tests {
     #[test]
     fn test_compute_caret_taps_threshold_at_exactly_boundary() {
         let mut a = acc();
-        // |100|+|0| = 100, exactly threshold → no tap
-        assert!(compute_caret_taps(100, 0, &mut a, &cfg()).is_none());
-        assert_eq!(a.remainder_x, 100);
-        // One more unit pushes over
+        // |99| < 100 → no tap
+        assert!(compute_caret_taps(99, 0, &mut a, &cfg()).is_none());
+        assert_eq!(a.remainder_x, 99);
+        // Reaching exactly 100 (>= threshold) fires 1 tap with 0 remainder
         assert_eq!(compute_caret_taps(1, 0, &mut a, &cfg()), Some((HidKeyCode::Right, 1)));
+        assert_eq!(a.remainder_x, 0);
+        assert_eq!(a.remainder_y, 0);
     }
 
     #[test]
@@ -2169,6 +2218,120 @@ mod tests {
         let (fx, fy) = lock.filter(10, 3, true, true, now, &mut acc);
         assert_eq!((fx, fy), (10, 0));
         assert_eq!(lock.axis, LockedScrollAxis::Horizontal);
+    }
+
+    #[test]
+    fn test_scroll_axis_lock_requires_six_counts_to_latch() {
+        let mut lock = ScrollAxisLock::default();
+        let mut acc = MotionAccumulator::default();
+        let mut now = Instant::from_millis(1000);
+
+        let (fx, fy) = lock.filter(0, 5, true, true, now, &mut acc);
+        assert_eq!((fx, fy), (0, 5));
+        assert_eq!(lock.axis, LockedScrollAxis::None);
+
+        now = now + Duration::from_millis(15);
+        let (fx, fy) = lock.filter(0, 1, true, true, now, &mut acc);
+        assert_eq!((fx, fy), (0, 1));
+        assert_eq!(lock.axis, LockedScrollAxis::Vertical);
+    }
+
+    #[test]
+    fn test_scroll_axis_lock_decays_opposing_energy_across_angled_frames() {
+        let mut lock = ScrollAxisLock::default();
+        let mut acc = MotionAccumulator::default();
+        let mut now = Instant::from_millis(1000);
+
+        // Lock onto Vertical
+        lock.filter(0, 10, true, true, now, &mut acc);
+        assert_eq!(lock.axis, LockedScrollAxis::Vertical);
+
+        // Build 12 opposing X energy
+        now = now + Duration::from_millis(15);
+        lock.filter(12, 1, true, true, now, &mut acc);
+        assert_eq!(lock.opposing_energy, 12);
+
+        // One slightly angled frame (ax < 2*ay) gently decays opposing_energy by ay instead of zeroing
+        now = now + Duration::from_millis(15);
+        lock.filter(5, 3, true, true, now, &mut acc);
+        assert_eq!(lock.axis, LockedScrollAxis::Vertical);
+        assert_eq!(lock.opposing_energy, 9);
+
+        // Next strongly horizontal frame (15 >= 2*2) reaches 9 + 15 = 24 -> switches to Horizontal
+        now = now + Duration::from_millis(15);
+        let (fx, fy) = lock.filter(15, 2, true, true, now, &mut acc);
+        assert_eq!((fx, fy), (15, 0));
+        assert_eq!(lock.axis, LockedScrollAxis::Horizontal);
+        assert_eq!(lock.opposing_energy, 0);
+
+        // Normal dominant horizontal frame drains opposing Y energy back to 0
+        now = now + Duration::from_millis(15);
+        lock.filter(1, 6, true, true, now, &mut acc);
+        assert_eq!(lock.opposing_energy, 6);
+        now = now + Duration::from_millis(15);
+        lock.filter(10, 1, true, true, now, &mut acc);
+        assert_eq!(lock.opposing_energy, 0);
+    }
+
+    #[cfg(not(feature = "_no_usb"))]
+    #[test]
+    fn test_reset_state_and_leaving_caret_cancels_queued_taps() {
+        use rmk_types::action::KeyAction;
+        use rmk_types::connection::UsbState;
+
+        use crate::config::{BehaviorConfig, PositionalConfig};
+        use crate::event::{AxisEvent, AxisValType};
+        use crate::keymap::KeymapData;
+
+        crate::test_support::reset_connection_status();
+        #[cfg(feature = "_ble")]
+        crate::ble::sleep::SLEEPING_STATE.store(false, core::sync::atomic::Ordering::Release);
+        crate::state::set_usb_state(UsbState::Configured);
+        gesture::SHORTCUTS.clear();
+
+        let mut data = KeymapData::<1, 1, 1>::new([[[KeyAction::No]]]);
+        let mut behavior = BehaviorConfig::default();
+        let positional = PositionalConfig::<1, 1>::default();
+        let keymap = block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        let mut processor = PointingProcessor::new(&keymap, PointingProcessorConfig::default());
+
+        let motion = |x, y| PointingEvent {
+            device_id: 0,
+            axes: [
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::X, value: x },
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::Y, value: y },
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::Z, value: 0 },
+            ],
+        };
+
+        block_on(async {
+            // reset_state clears accumulator and scroll_axis_lock while keeping current_mode.
+            let scroll_mode = PointingMode::Scroll(ScrollConfig::default().with_axis_lock(true));
+            processor.set_pointing_mode(scroll_mode);
+            processor.on_pointing_event(motion(0, 6)).await;
+            assert_eq!(processor.accumulator.remainder_y, 6);
+            assert_eq!(processor.scroll_axis_lock.axis, LockedScrollAxis::Vertical);
+
+            processor.reset_state();
+            assert_eq!(processor.current_mode, scroll_mode);
+            assert_eq!(processor.accumulator.remainder_x, 0);
+            assert_eq!(processor.accumulator.remainder_y, 0);
+            assert_eq!(processor.scroll_axis_lock.axis, LockedScrollAxis::None);
+
+            // Leaving Caret mode cancels any queued Caret taps via gesture::cancel().
+            processor.set_pointing_mode(PointingMode::Caret(CaretConfig::default()));
+            processor.on_pointing_event(motion(150, 0)).await;
+            let queued = gesture::SHORTCUTS
+                .try_receive()
+                .expect("expected queued caret tap");
+            assert!(gesture::is_current(queued));
+
+            processor.set_pointing_mode(PointingMode::Cursor(CursorConfig::default()));
+            assert!(
+                !gesture::is_current(queued),
+                "leaving Caret mode must invalidate queued caret taps"
+            );
+        });
     }
 
     #[cfg(not(feature = "_no_usb"))]

@@ -88,10 +88,32 @@ impl SlotState {
 }
 
 // A sleeping central must still hear its known half wake and advertise. Two
-// seconds of the usual 30ms/100ms scan, then four seconds without scanning, bounds
-// the retry duty cycle without opening discovery to another keyboard set.
+// seconds of the usual 30ms/100ms scan, followed by a progressively longer
+// pause (4s -> 10s -> 30s -> 60s cap) while sleeping without finding the
+// peripheral, bounds the retry duty cycle without opening discovery to another
+// keyboard set. Wake, connection, or pairing reset immediately restores 4s.
 const SLEEP_RECONNECT_WINDOW: Duration = Duration::from_secs(2);
 const SLEEP_RECONNECT_PAUSE: Duration = Duration::from_secs(4);
+const SLEEP_RECONNECT_PAUSES: [Duration; 4] = [
+    SLEEP_RECONNECT_PAUSE,
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+];
+
+/// Compute the pause duration before the next sleeping reconnect scan attempt
+/// and advance `sleep_retries` (clamped at the 60s cap). Resets to 0 and
+/// returns `Duration::MIN` when not sleeping.
+fn next_sleep_reconnect_pause(sleep_retries: &mut u8, sleeping: bool) -> Duration {
+    if !sleeping {
+        *sleep_retries = 0;
+        return Duration::MIN;
+    }
+    let last = SLEEP_RECONNECT_PAUSES.len() - 1;
+    let idx = (*sleep_retries as usize).min(last);
+    *sleep_retries = sleep_retries.saturating_add(1).min(last as u8);
+    SLEEP_RECONNECT_PAUSES[idx]
+}
 
 // The split service and its two characteristics, declared by `#[gatt_service]`
 // in `split::ble::peripheral` and discovered by UUID here.
@@ -132,6 +154,7 @@ async fn scan_and_connect_lifecycle<'a, C: Controller + ControllerCmdSync<LeSetS
     restore_saved_peers(&mut peripheral_slots).await;
     let mut pairing = super::PairingWindow::new();
     let mut reset_requested = false;
+    let mut sleep_retries: u8 = 0;
     let mut central = stack.central();
     wait_for_stack_started().await;
     loop {
@@ -146,6 +169,7 @@ async fn scan_and_connect_lifecycle<'a, C: Controller + ControllerCmdSync<LeSetS
         reset_requested |= super::PAIRING_REQUEST.try_take().is_some();
         if reset_requested {
             reset_requested = false;
+            sleep_retries = 0;
             PERIPHERAL_FOUND.reset();
             if clear_saved_peers(&mut peripheral_slots).await {
                 report_activity();
@@ -153,6 +177,9 @@ async fn scan_and_connect_lifecycle<'a, C: Controller + ControllerCmdSync<LeSetS
             } else {
                 pairing.fail();
             }
+        }
+        if !crate::state::current_sleep_state() {
+            sleep_retries = 0;
         }
         let pairing_remaining = pairing.remaining();
         if pairing_remaining.is_none() {
@@ -237,19 +264,32 @@ async fn scan_and_connect_lifecycle<'a, C: Controller + ControllerCmdSync<LeSetS
                     false
                 }
             };
-            if !connected
-                && let Either::First(()) = select(
-                    super::PAIRING_REQUEST.wait(),
-                    wait_before_sleep_retry(ended),
-                )
-                .await
-            {
-                reset_requested = true;
+            if connected {
+                sleep_retries = 0;
+            } else {
+                let pause = next_sleep_reconnect_pause(
+                    &mut sleep_retries,
+                    crate::state::current_sleep_state(),
+                );
+                if pause > Duration::MIN {
+                    if let Either::First(()) = select(
+                        super::PAIRING_REQUEST.wait(),
+                        wait_before_sleep_retry(ended, pause),
+                    )
+                    .await
+                    {
+                        reset_requested = true;
+                        sleep_retries = 0;
+                    } else if !crate::state::current_sleep_state() {
+                        sleep_retries = 0;
+                    }
+                }
             }
         } else if peripheral_slots
             .iter()
             .all(|s| matches!(s, SlotState::Connected(_)))
         {
+            sleep_retries = 0;
             if let Either::First(()) =
                 select(super::PAIRING_REQUEST.wait(), ended.ready_to_receive()).await
             {
@@ -446,8 +486,9 @@ async fn wait_until_sleep() {
 
 async fn wait_before_sleep_retry(
     ended: &Channel<NoopRawMutex, usize, { crate::SPLIT_PERIPHERALS_NUM }>,
+    pause: Duration,
 ) {
-    let deadline = Instant::now() + SLEEP_RECONNECT_PAUSE;
+    let deadline = Instant::now() + pause;
     while crate::state::current_sleep_state() && Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if with_timeout(
@@ -1211,18 +1252,57 @@ mod tests {
     }
 
     #[test]
+    fn sleep_reconnect_pause_backs_off_progressively_and_resets_on_wake() {
+        let mut retries = 0;
+        assert_eq!(
+            next_sleep_reconnect_pause(&mut retries, true),
+            Duration::from_secs(4)
+        );
+        assert_eq!(
+            next_sleep_reconnect_pause(&mut retries, true),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            next_sleep_reconnect_pause(&mut retries, true),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            next_sleep_reconnect_pause(&mut retries, true),
+            Duration::from_secs(60)
+        );
+        // Capped at 60s on subsequent sleeping retries.
+        assert_eq!(
+            next_sleep_reconnect_pause(&mut retries, true),
+            Duration::from_secs(60)
+        );
+
+        // Waking up immediately returns MIN (0) and resets the backoff schedule.
+        assert_eq!(
+            next_sleep_reconnect_pause(&mut retries, false),
+            Duration::MIN
+        );
+        assert_eq!(retries, 0);
+        assert_eq!(
+            next_sleep_reconnect_pause(&mut retries, true),
+            Duration::from_secs(4)
+        );
+    }
+
+    #[test]
     fn sleeping_reconnect_pause_expires_without_a_right_key() {
         block_on(async {
             SLEEPING_STATE.store(true, Ordering::Release);
             let ended = Channel::new();
-            let started = Instant::now();
-            wait_before_sleep_retry(&ended).await;
-            assert!(started.elapsed() >= SLEEP_RECONNECT_PAUSE);
-            assert!(started.elapsed() < SLEEP_RECONNECT_PAUSE + Duration::from_millis(1));
-            assert!(
-                crate::state::current_sleep_state(),
-                "retrying must not wake the keyboard"
-            );
+            for pause in [SLEEP_RECONNECT_PAUSE, Duration::from_secs(10)] {
+                let started = Instant::now();
+                wait_before_sleep_retry(&ended, pause).await;
+                assert!(started.elapsed() >= pause);
+                assert!(started.elapsed() < pause + Duration::from_millis(1));
+                assert!(
+                    crate::state::current_sleep_state(),
+                    "retrying must not wake the keyboard"
+                );
+            }
         });
     }
 
@@ -1237,7 +1317,7 @@ mod tests {
                 SLEEPING_STATE.store(false, Ordering::Release);
                 core::future::pending::<()>().await;
             };
-            select(wait_before_sleep_retry(&ended), wake).await;
+            select(wait_before_sleep_retry(&ended, Duration::from_secs(30)), wake).await;
             assert!(started.elapsed() <= Duration::from_millis(1001));
         });
     }

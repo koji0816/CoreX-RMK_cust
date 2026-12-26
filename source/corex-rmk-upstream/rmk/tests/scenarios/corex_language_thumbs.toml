@@ -3,13 +3,25 @@ keyboard = "boards/corex-language-thumbs.toml"
 
 [[test]]
 name = "tap_eisu"
-steps = [{ tap = { pos = [7, 3], duration = 30 } }]
+steps = [{ tap = { pos = [7, 3], duration = 30 } }, { delay = 300 }]
 expect = [["Language2"], []]
 
 [[test]]
 name = "tap_kana"
-steps = [{ tap = { pos = [7, 4], duration = 30 } }]
+steps = [{ tap = { pos = [7, 4], duration = 30 } }, { delay = 300 }]
 expect = [["Language1"], []]
+
+[[test]]
+name = "quick_tap_re_press_repeats_eisu_instead_of_layer"
+steps = [
+  { tap = { pos = [7, 3], duration = 30 } },
+  { delay = 80 },
+  { press = [7, 3] },
+  { delay = 250 },
+  { release = [7, 3] },
+  { delay = 300 },
+]
+expect = [["Language2"], [], ["Language2"], []]
 
 [[test]]
 name = "hold_numbers_then_return_to_base"

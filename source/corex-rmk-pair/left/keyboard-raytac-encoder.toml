@@ -112,6 +112,7 @@ unlock_keys = [[3,4],[0,0]]
 [behavior.morse]
 hold_timeout = "200ms"
 permissive_hold = true
+quick_tap_timeout = "150ms"
 
 [dependency]
 defmt_log = false
@@ -123,7 +124,7 @@ threshold = 1
 deactivate_on_key = true
 reset_timeout_on_key = true
 stay_until_mouse_key = true
-post_click_timeout = "250ms"
+post_click_timeout = "450ms"
 prior_idle_time = "200ms"
 keep_on_modifier = true
 ignore_higher_layer = true

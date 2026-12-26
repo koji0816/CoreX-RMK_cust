@@ -205,6 +205,19 @@ impl MouseState {
             self.recalculate_report(config);
 
             if old_report != self.report {
+                // Relative HID axes (x, y, wheel, pan) are per-report deltas, not held
+                // states: when releasing a Movement/Wheel key leaves all relative axes
+                // at 0 and buttons unchanged, emitting an all-zero report is a no-op
+                // that doubles BLE GATT traffic (notably per rotary encoder detent).
+                if !pressed
+                    && self.report.buttons == old_report.buttons
+                    && self.report.x == 0
+                    && self.report.y == 0
+                    && self.report.wheel == 0
+                    && self.report.pan == 0
+                {
+                    return MouseAction::None;
+                }
                 MouseAction::SendReport
             } else {
                 MouseAction::None
@@ -438,16 +451,83 @@ mod test {
         state.process(HidKeyCode::MouseRight, true, &config);
         let action = state.process(HidKeyCode::MouseRight, false, &config);
         assert_eq!(state.report.x, 0);
-        assert_eq!(action, MouseAction::SendReport);
+        assert_eq!(
+            action,
+            MouseAction::None,
+            "releasing a relative-only mouse key to all-zero axes suppresses redundant report"
+        );
+    }
+
+    #[test]
+    fn wheel_release_suppresses_zero_delta_report() {
+        let mut state = MouseState::new();
+        let config = default_config();
+        assert_eq!(
+            state.process(HidKeyCode::MouseWheelUp, true, &config),
+            MouseAction::SendReport
+        );
+        assert!(state.report.wheel < 0);
+        assert_eq!(
+            state.process(HidKeyCode::MouseWheelUp, false, &config),
+            MouseAction::None
+        );
+        assert_eq!(state.report.wheel, 0);
+        assert_eq!(state.wheel.deadline, None);
+
+        // Also suppresses zero-delta wheel release while a mouse button remains held.
+        assert_eq!(
+            state.process(HidKeyCode::MouseBtn1, true, &config),
+            MouseAction::SendReport
+        );
+        assert_eq!(
+            state.process(HidKeyCode::MouseWheelDown, true, &config),
+            MouseAction::SendReport
+        );
+        assert_eq!(
+            state.process(HidKeyCode::MouseWheelDown, false, &config),
+            MouseAction::None
+        );
+        assert_eq!(state.report.buttons, 1);
+        assert_eq!(state.report.wheel, 0);
+        assert_eq!(
+            state.process(HidKeyCode::MouseBtn1, false, &config),
+            MouseAction::SendReport
+        );
+        assert_eq!(state.report.buttons, 0);
+    }
+
+    #[test]
+    fn release_one_of_two_axes_still_sends_report() {
+        let mut state = MouseState::new();
+        let config = default_config();
+        state.process(HidKeyCode::MouseRight, true, &config);
+        state.process(HidKeyCode::MouseDown, true, &config);
+        assert_eq!(
+            state.process(HidKeyCode::MouseDown, false, &config),
+            MouseAction::SendReport
+        );
+        assert!(state.report.x > 0);
+        assert_eq!(state.report.y, 0);
+        assert_eq!(
+            state.process(HidKeyCode::MouseRight, false, &config),
+            MouseAction::None
+        );
+        assert_eq!(state.report.x, 0);
     }
 
     #[test]
     fn button_press_and_release() {
         let mut state = MouseState::new();
         let config = default_config();
-        state.process(HidKeyCode::MouseBtn1, true, &config);
+        assert_eq!(
+            state.process(HidKeyCode::MouseBtn1, true, &config),
+            MouseAction::SendReport
+        );
         assert_eq!(state.report.buttons, 1);
-        state.process(HidKeyCode::MouseBtn1, false, &config);
+        assert_eq!(
+            state.process(HidKeyCode::MouseBtn1, false, &config),
+            MouseAction::SendReport
+        );
         assert_eq!(state.report.buttons, 0);
     }
 

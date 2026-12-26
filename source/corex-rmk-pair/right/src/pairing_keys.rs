@@ -15,6 +15,8 @@ pub struct PairingKeys {
 
 impl PairingKeys {
     pub fn new() -> Self {
+        // CoreX Right: USB and BLE 1 (profile 0) use Mac mode; BLE 2..8 use Windows mode.
+        rmk::keyboard::os_mode::configure(rmk::keyboard::os_mode::OsMode::Mac, 1 << 0);
         Self {
             keys: logic::PairingKeys::default(),
         }

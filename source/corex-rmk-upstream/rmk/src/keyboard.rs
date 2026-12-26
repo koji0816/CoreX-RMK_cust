@@ -40,6 +40,7 @@ pub(crate) mod macros;
 pub(crate) mod morse;
 pub(crate) mod mouse;
 pub(crate) mod oneshot;
+pub mod os_mode;
 #[cfg(feature = "steno")]
 pub(crate) mod steno;
 
@@ -1373,7 +1374,7 @@ impl<'a> Keyboard<'a> {
                 self.update_osm(event);
             }
             Action::OneShotModifier(m) => {
-                self.process_action_osm(m, event).await;
+                self.process_action_osm(os_mode::translate_modifiers(m), event).await;
                 // Process OSL to avoid the OSM state stuck when an OSM is followed by an OSL
                 self.update_osl(event);
             }
@@ -1964,6 +1965,7 @@ impl<'a> Keyboard<'a> {
 
     /// Register a pressed key.
     fn register_key(&mut self, key: HidKeyCode, mods: ModifierCombination, event: KeyboardEvent) {
+        let (key, mods) = os_mode::translate_hid(key, mods);
         if key == HidKeyCode::No && mods.into_bits() == 0 {
             return;
         }
@@ -1993,6 +1995,7 @@ impl<'a> Keyboard<'a> {
 
     /// Unregister a released key.
     fn unregister_key(&mut self, key: HidKeyCode, mods: ModifierCombination, event: KeyboardEvent) {
+        let (key, mods) = os_mode::translate_hid(key, mods);
         let key = RegisteredKey::new(event.pos, key, mods);
         self.registered.retain(|k| !k.matches(&key));
         if key.keycode == HidKeyCode::No {
@@ -2023,8 +2026,12 @@ impl<'a> Keyboard<'a> {
 }
 
 fn gesture_report(held: &KeyboardReport, key: HidKeyCode, mods: ModifierCombination) -> Option<KeyboardReport> {
+    let (key, mods) = os_mode::translate_hid(key, mods);
     let mut held = KeyboardReport { modifier: held.modifier, reserved: held.reserved, leds: held.leds, keycodes: held.keycodes };
-    if key.is_modifier() {
+    if key == HidKeyCode::No || key.is_modifier() {
+        if key == HidKeyCode::No && mods.into_bits() == 0 {
+            return None;
+        }
         held.modifier |= (mods | key.to_hid_modifiers()).into_bits();
     } else {
         // A held usage cannot produce a second press. Never release it on behalf
@@ -3005,5 +3012,89 @@ mod test {
         };
 
         block_on(main);
+    }
+
+    #[cfg(all(feature = "_ble", not(feature = "_no_usb")))]
+    #[test]
+    fn test_os_mode_keyboard_integration_and_mid_hold_switch() {
+        block_on(async {
+            let mut keyboard = create_test_keyboard();
+            crate::test_support::reset_connection_status();
+            crate::channel::USB_REPORT_CHANNEL.clear();
+            crate::channel::BLE_REPORT_CHANNEL.clear();
+            os_mode::configure(os_mode::OsMode::Mac, 1 << 0);
+            crate::state::set_usb_state(rmk_types::connection::UsbState::Configured);
+
+            // 1. Physical LCtrl pressed in Mac mode -> registers LGui; switch to Windows
+            //    mid-hold -> release by physical position cleanly unregisters without sticking.
+            let ctrl_press = KeyboardEvent::key(4, 0, true);
+            keyboard.process_inner(ctrl_press).await;
+            assert_eq!(keyboard.held_modifiers(), ModifierCombination::LGUI);
+
+            crate::state::set_usb_state(rmk_types::connection::UsbState::Disabled);
+            crate::state::set_ble_profile(1);
+            crate::state::set_ble_state(rmk_types::ble::BleState::Connected);
+            assert_eq!(os_mode::current_os_mode(), os_mode::OsMode::Windows);
+
+            keyboard.process_inner(KeyboardEvent { pressed: false, ..ctrl_press }).await;
+            assert_eq!(keyboard.held_modifiers(), ModifierCombination::new());
+
+            // 2. Back to Mac mode (BLE profile 0): KeyWithModifier Redo (Ctrl+Y -> Cmd+Shift+Z)
+            crate::state::set_ble_profile(0);
+            crate::state::set_ble_state(rmk_types::ble::BleState::Connected);
+            assert_eq!(os_mode::current_os_mode(), os_mode::OsMode::Mac);
+
+            let redo_pos = KeyboardEvent::key(1, 5, true);
+            keyboard.keymap.set_action_at(
+                redo_pos.pos,
+                0,
+                KeyAction::Single(Action::KeyWithModifier(HidKeyCode::Y, ModifierCombination::LCTRL)),
+            );
+            keyboard.process_inner(redo_pos).await;
+            assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::Z);
+            assert_eq!(
+                keyboard.resolve_modifiers(true),
+                ModifierCombination::LGUI | ModifierCombination::LSHIFT
+            );
+            keyboard.process_inner(KeyboardEvent { pressed: false, ..redo_pos }).await;
+            assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::No);
+
+            // 3. One-Shot Modifier: OSM(LCtrl) in Mac mode arms LGui
+            let osm_pos = KeyboardEvent::key(0, 0, true);
+            keyboard.keymap.set_action_at(
+                osm_pos.pos,
+                0,
+                KeyAction::Single(Action::OneShotModifier(ModifierCombination::LCTRL)),
+            );
+            keyboard.process_inner(osm_pos).await;
+            keyboard.process_inner(KeyboardEvent { pressed: false, ..osm_pos }).await;
+            assert_eq!(keyboard.resolve_explicit_modifiers(true), ModifierCombination::LGUI);
+
+            // 4. Gesture report in Mac mode: Ctrl+Y -> Cmd+Shift+Z, Ctrl+Left -> Opt+Left, LCtrl -> LGui
+            let empty = KeyboardReport::default();
+            let redo = gesture_report(&empty, HidKeyCode::Y, ModifierCombination::LCTRL).unwrap();
+            assert_eq!(redo.keycodes[0], HidKeyCode::Z as u8);
+            assert_eq!(
+                redo.modifier,
+                (ModifierCombination::LGUI | ModifierCombination::LSHIFT).into_bits()
+            );
+            let word_left = gesture_report(&empty, HidKeyCode::Left, ModifierCombination::LCTRL).unwrap();
+            assert_eq!(word_left.keycodes[0], HidKeyCode::Left as u8);
+            assert_eq!(word_left.modifier, ModifierCombination::LALT.into_bits());
+            let mod_only = gesture_report(&empty, HidKeyCode::LCtrl, ModifierCombination::new()).unwrap();
+            assert_eq!(mod_only.keycodes, [0; 6]);
+            assert_eq!(mod_only.modifier, ModifierCombination::LGUI.into_bits());
+
+            // 5. Macro press + release in Mac mode cleanly releases translated key
+            let macro_press = KeyboardEvent { pos: KeyboardEventPos::Macro, pressed: true };
+            let macro_release = KeyboardEvent { pos: KeyboardEventPos::Macro, pressed: false };
+            keyboard.register_key(HidKeyCode::Y, ModifierCombination::LCTRL, macro_press);
+            assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::Z);
+            keyboard.unregister_key(HidKeyCode::Y, ModifierCombination::LCTRL, macro_release);
+            assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::No);
+
+            os_mode::reset_config();
+            crate::test_support::reset_connection_status();
+        });
     }
 }

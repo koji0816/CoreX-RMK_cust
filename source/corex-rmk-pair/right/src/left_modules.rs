@@ -16,22 +16,43 @@ const PAD: [(u8,u8,u8);9] = [
     (7,1,6),(7,3,6),(7,4,6),(7,5,6),(7,7,6),
     (8,1,6),(8,3,6),(8,4,6),(8,5,6),
 ];
+const POINTING_HOLD_WAKE_THRESHOLD: u16 = 8;
+
 pub struct Remote<'a> {
     map:&'a KeyMap<'a>,
     ball:PointingProcessor<'a>,
     pad:PointingProcessor<'a>,
     scale:crate::paw_wire::Scale,
     last:Option<(PointingMode,i32)>,
+    pending_hold_travel:u16,
 }
 impl<'a> Remote<'a> {
     pub fn new(map:&'a KeyMap<'a>)->Self{
         link::settings(trackpad::codes(map,PAD));
         Self{map,ball:PointingProcessor::new(map,PointingProcessorConfig{device_id:link::BALL,..Default::default()}),
             pad:PointingProcessor::new(map,PointingProcessorConfig{device_id:link::CURSOR,..Default::default()}),
-            scale:Default::default(),last:None}
+            scale:Default::default(),last:None,pending_hold_travel:0}
+    }
+    fn maybe_wake_pending_hold(&mut self,x:i16,y:i16)->bool{
+        if rmk::keyboard::has_pending_pointing_hold() {
+            self.pending_hold_travel=self.pending_hold_travel
+                .saturating_add(x.unsigned_abs())
+                .saturating_add(y.unsigned_abs());
+            if self.pending_hold_travel>=POINTING_HOLD_WAKE_THRESHOLD {
+                self.pending_hold_travel=0;
+                rmk::keyboard::signal_pointing_hold_wake();
+            }
+            true
+        } else {
+            self.pending_hold_travel=0;
+            false
+        }
     }
     pub fn sync(&self){link::settings(trackpad::codes(self.map,PAD));}
     pub fn refresh_mode(&mut self)->(PointingMode,i32){
+        if !rmk::keyboard::has_pending_pointing_hold() {
+            self.pending_hold_travel=0;
+        }
         let read=|row|match self.map.action_at_pos(9,row,6) {
             KeyAction::Single(Action::User(id))=>Some(id),_=>None};
         let t=crate::tuning_values::Tuning::from_ids([read(1),read(3)]);
@@ -69,8 +90,12 @@ impl<'a> Remote<'a> {
             let (mode,cursor_gain)=self.refresh_mode();
             let (gx,gy)=crate::paw_wire::gesture_motion(x,y);
             if gesture::consume_motion(self.map,gx,gy) || gesture::is_suppressing_motion() {
+                self.pending_hold_travel=0;
                 self.scale.reset();
                 self.ball.reset_state();
+                return;
+            }
+            if self.maybe_wake_pending_hold(x,y) {
                 return;
             }
             match mode {
@@ -96,6 +121,9 @@ impl<'a> Remote<'a> {
                 trackpad::queue_key(key);
             }
             link::CURSOR|link::SCROLL => {
+                if e.device_id==link::CURSOR && self.maybe_wake_pending_hold(x,y) {
+                    return;
+                }
                 self.pad.set_pointing_mode(if e.device_id==link::SCROLL {
                     PointingMode::Scroll(ScrollConfig{multiplier_x:1,multiplier_y:1,divisor_x:1,divisor_y:1,invert_x:false,invert_y:false,..Default::default()})
                 }else{PointingMode::Cursor(Default::default())});

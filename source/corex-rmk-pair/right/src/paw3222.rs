@@ -151,11 +151,28 @@ impl<'a> Paw3222<'a> {
     fn port(&self) -> &'static str {
         if self.device_id == 0 || cfg!(feature="raytac-l-rev1") { "J4" } else { "J3" }
     }
+    fn set_sleep2_enabled(&mut self, enable_sleep2: bool) {
+        self.bus.write(0x09, 0x5a);
+        let op = self.bus.read(0x05);
+        let next = if enable_sleep2 {
+            op | 0x18
+        } else {
+            (op & !0x18) | 0x08
+        };
+        self.bus.write(0x05, next);
+        self.bus.write(0x09, 0x00);
+    }
     async fn on_sleep_state_event(&mut self, event: SleepStateEvent) {
+        let changed = self.sleeping != event.0;
         self.sleeping = event.0;
         // Keep rest modes, power and motion detection alive. A carrier can
         // strap NCS LOW, making recovery from forced power-down unreliable.
         // A normal wake must NOT reset the sensor or drain its first movement.
+        // Keep Sleep1 only while awake (~32ms optical wake) and enable Sleep2
+        // (~512ms) only when the keyboard enters idle sleep.
+        if changed && self.ready {
+            self.set_sleep2_enabled(self.sleeping);
+        }
         log::info!(
             "PAW3222 {} {}: motion IRQ armed, sensor power retained", self.port(),
             if event.0 { "idle" } else { "awake" }
@@ -201,10 +218,7 @@ impl<'a> Paw3222<'a> {
                 self.bus.write(0x06, cfg | 0x80);
                 Timer::after_millis(2).await;
             }
-            self.bus.write(0x09, 0x5a);
-            let op = self.bus.read(0x05);
-            self.bus.write(0x05, op | 0x18);
-            self.bus.write(0x09, 0x00);
+            self.set_sleep2_enabled(self.sleeping);
             for reg in [0x02, 0x03, 0x04, 0x12] {
                 let _ = self.bus.read(reg);
             }
@@ -217,7 +231,7 @@ impl<'a> Paw3222<'a> {
             }
             self.ready = true;
             self.schedule.on_ready(Instant::now().as_ticks());
-            log::info!("CoreX RMK PAW3222 {} ready: ID=30, motion IRQ, 15ms active interval", self.port());
+            log::info!("CoreX RMK PAW3222 {} ready: ID=30, motion IRQ, 10ms active interval", self.port());
             return;
         }
         self.schedule.on_sample(Instant::now().as_ticks());
@@ -275,7 +289,7 @@ impl<'a> Paw3222<'a> {
 
 impl PollingProcessor for Paw3222<'_> {
     fn interval(&self) -> Duration {
-        Duration::from_millis(15)
+        Duration::from_millis(10)
     }
 
     async fn update(&mut self) {

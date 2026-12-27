@@ -28,14 +28,26 @@ pub enum Direction {
     Right,
 }
 
-/// A single flick per hold. Slow drift and ambiguous diagonals do not fire.
+/// Minimum cooldown between consecutive flicks in a single gesture hold.
+const REPEAT_COOLDOWN_MS: u64 = 160;
+/// Minimum quiet pause (low travel or poll gap) before re-arming a repeat flick.
+const QUIET_GAP_MS: u64 = 45;
+/// Maximum L1 motion per frame (`|x| + |y|`) considered quiet during cooldown.
+const QUIET_TRAVEL_MAX: i32 = 3;
+
+/// Repeatable flick recognizer with quiet-gap cooldown. Slow drift and ambiguous
+/// diagonals do not fire; consecutive flicks require both `>= 160ms` cooldown and
+/// a `>= 45ms` quiet gap so inertia never double-fires.
 #[derive(Clone, Copy, Debug)]
 pub struct Recognizer {
     threshold: i32,
     x: i32,
     y: i32,
     window: Option<u64>,
-    fired: bool,
+    fired_at: Option<u64>,
+    last_motion_ms: Option<u64>,
+    quiet_since: Option<u64>,
+    quiet_satisfied: bool,
 }
 impl Recognizer {
     pub const fn new(threshold: u16) -> Self {
@@ -44,12 +56,51 @@ impl Recognizer {
             x: 0,
             y: 0,
             window: None,
-            fired: false,
+            fired_at: None,
+            last_motion_ms: None,
+            quiet_since: None,
+            quiet_satisfied: false,
         }
     }
     pub fn motion(&mut self, x: i16, y: i16, now_ms: u64) -> Option<Direction> {
-        if self.fired {
-            return None;
+        if let Some(fired_at_ms) = self.fired_at {
+            let travel = i32::from(x).abs().saturating_add(i32::from(y).abs());
+            let poll_gap = self
+                .last_motion_ms
+                .map_or(0, |last| now_ms.saturating_sub(last));
+            self.last_motion_ms = Some(now_ms);
+
+            let quiet_by_gap = poll_gap >= QUIET_GAP_MS;
+            let quiet_by_low_travel = if travel <= QUIET_TRAVEL_MAX {
+                let start = *self.quiet_since.get_or_insert(now_ms);
+                now_ms.saturating_sub(start) >= QUIET_GAP_MS
+            } else {
+                self.quiet_since = None;
+                false
+            };
+            if quiet_by_gap || quiet_by_low_travel {
+                self.quiet_satisfied = true;
+            }
+
+            if now_ms.saturating_sub(fired_at_ms) >= REPEAT_COOLDOWN_MS && self.quiet_satisfied {
+                self.fired_at = None;
+                self.quiet_since = None;
+                self.quiet_satisfied = false;
+                self.x = 0;
+                self.y = 0;
+                if travel <= QUIET_TRAVEL_MAX {
+                    self.window = None;
+                    return None;
+                }
+                self.window = Some(now_ms);
+            } else {
+                if travel > QUIET_TRAVEL_MAX {
+                    self.quiet_satisfied = false;
+                }
+                return None;
+            }
+        } else {
+            self.last_motion_ms = Some(now_ms);
         }
         if self
             .window
@@ -84,7 +135,14 @@ impl Recognizer {
         } else {
             None
         };
-        self.fired = direction.is_some();
+        if direction.is_some() {
+            self.fired_at = Some(now_ms);
+            self.quiet_since = None;
+            self.quiet_satisfied = false;
+            self.x = 0;
+            self.y = 0;
+            self.window = None;
+        }
         direction
     }
 }
@@ -111,19 +169,37 @@ impl Config {
             .position(|value| *value == id)
             .map(|i| self.thresholds[i])
     }
+    /// Virtual Layer 6 tap slot: `(6, 3, 6)` on Raytac/Minew (where A14 occupies
+    /// row 2 col 6 and Left sits at `(5, 3, 6)`), `(6, 2, 6)` on legacy layouts.
+    fn tap_cell(self) -> (u8, u8, u8) {
+        if self.cells[2] == (5, 2, 6) && self.cells[4] == (6, 1, 6) {
+            (6, 2, 6)
+        } else {
+            (6, 3, 6)
+        }
+    }
 }
 
 /// Duration after gesture release during which trailing flick motion is
 /// suppressed so queued pointing frames do not cause cursor jumps or spurious
 /// auto-mouse-layer reactivation.
 pub(crate) const POST_GESTURE_SUPPRESS_MS: u64 = 60;
+/// Maximum cumulative L1 travel (`|x| + |y|`) for a quick tap on `User28`.
+const TAP_MAX_TRAVEL: u32 = 16;
+/// Maximum hold duration (ms) for a quick tap on `User28`.
+const TAP_MAX_DURATION_MS: u64 = 220;
+/// Auto-mouse layer index used for default tap-to-MB3 fallback.
+const AML_FALLBACK_LAYER: u8 = 2;
 
 struct Session {
     owner: KeyboardEventPos,
     values: [KeyAction; 5],
+    tap_action: Option<(HidKeyCode, ModifierCombination)>,
     recognizer: Recognizer,
     target: OutputTarget,
     started: Instant,
+    moved: u32,
+    any_fired: bool,
 }
 struct Runtime {
     config: Option<Config>,
@@ -155,18 +231,43 @@ fn is_keyboard_hid_usage(key: HidKeyCode) -> bool {
     (4..=0xa4).contains(&value) || (0xe0..=0xe7).contains(&value)
 }
 
-/// Only paired keyboard shortcuts are accepted. Layer toggles, macros, mouse
-/// holds and tap dances have different lifetime semantics and are not executed.
+fn is_gesture_mouse_click(key: HidKeyCode) -> bool {
+    matches!(
+        key,
+        HidKeyCode::MouseBtn1
+            | HidKeyCode::MouseBtn2
+            | HidKeyCode::MouseBtn3
+            | HidKeyCode::MouseBtn4
+            | HidKeyCode::MouseBtn5
+    )
+}
+
+/// Only bounded tap actions are accepted: keyboard shortcuts, consumer/media
+/// keys, and mouse button 1..=5 clicks. Layer toggles, macros, bare modifiers,
+/// mouse movement/wheel keys, and tap dances are not executed.
 pub fn shortcut(action: KeyAction) -> Option<(HidKeyCode, ModifierCombination)> {
-    let (key, mods) = match action {
-        KeyAction::Single(Action::Key(KeyCode::Hid(key))) => (key, ModifierCombination::new()),
-        KeyAction::Single(Action::KeyWithModifier(key, mods)) => (key, mods),
-        _ => return None,
-    };
-    if is_keyboard_hid_usage(key) {
-        Some((key, mods))
-    } else {
-        None
+    match action {
+        KeyAction::Single(Action::Key(KeyCode::Hid(key))) => {
+            if is_keyboard_hid_usage(key)
+                || key.process_as_consumer().is_some()
+                || is_gesture_mouse_click(key)
+            {
+                Some((key, ModifierCombination::new()))
+            } else {
+                None
+            }
+        }
+        KeyAction::Single(Action::Key(KeyCode::Consumer(consumer))) => consumer
+            .to_hid_keycode()
+            .map(|key| (key, ModifierCombination::new())),
+        KeyAction::Single(Action::KeyWithModifier(key, mods)) => {
+            if is_keyboard_hid_usage(key) {
+                Some((key, mods))
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }
 
@@ -195,13 +296,33 @@ pub(crate) fn release(event: KeyboardEvent) {
                 .as_ref()
                 .is_some_and(|session| session.owner == event.pos)
             {
-                let was_active = runtime
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| session.target.is_current() && session.started.elapsed().as_secs() < 5);
-                runtime.session = None;
-                runtime.suppress_until = was_active
-                    .then(|| Instant::now() + Duration::from_millis(POST_GESTURE_SUPPRESS_MS));
+                let generation = runtime.generation;
+                let session = runtime.session.take().unwrap();
+                let now = Instant::now();
+                let elapsed = now.saturating_duration_since(session.started);
+                let was_active = session.target.is_current() && elapsed.as_secs() < 5;
+                let is_tap = was_active
+                    && !session.any_fired
+                    && session.moved < TAP_MAX_TRAVEL
+                    && elapsed.as_millis() < TAP_MAX_DURATION_MS;
+                if is_tap {
+                    if let Some((key, modifiers)) = session.tap_action {
+                        let _ = SHORTCUTS.try_send(Shortcut {
+                            key,
+                            modifiers,
+                            target: session.target,
+                            generation,
+                            queued: now,
+                            #[cfg(feature = "corex_p8")]
+                            trackpad: false,
+                        });
+                    }
+                    // No flick occurred, so skip post-gesture motion suppression.
+                    runtime.suppress_until = None;
+                } else {
+                    runtime.suppress_until = was_active
+                        .then(|| now + Duration::from_millis(POST_GESTURE_SUPPRESS_MS));
+                }
             }
         });
     }
@@ -227,13 +348,33 @@ pub(crate) fn action(keymap: &KeyMap<'_>, action: Action, event: KeyboardEvent) 
         let Some(target) = OutputTarget::capture() else {
             return;
         };
+        let (tap_layer, tap_row, tap_col) = config.tap_cell();
+        let tap_cell_action = keymap.action_at_pos(usize::from(tap_layer), tap_row, tap_col);
+        let tap_action = if matches!(
+            tap_cell_action,
+            KeyAction::No
+                | KeyAction::Transparent
+                | KeyAction::Single(Action::No)
+                | KeyAction::Tap(Action::No)
+        ) {
+            if keymap.is_layer_active(AML_FALLBACK_LAYER) && keymap.active_layer() == AML_FALLBACK_LAYER {
+                Some((HidKeyCode::MouseBtn3, ModifierCombination::new()))
+            } else {
+                None
+            }
+        } else {
+            shortcut(tap_cell_action)
+        };
         runtime.suppress_until = None;
         runtime.session = Some(Session {
             owner: event.pos,
             values,
+            tap_action,
             recognizer: Recognizer::new(threshold),
             target,
             started: Instant::now(),
+            moved: 0,
+            any_fired: false,
         });
     });
 }
@@ -260,7 +401,12 @@ pub fn consume_motion(keymap: &KeyMap<'_>, x: i16, y: i16) -> bool {
             runtime.generation = generation.wrapping_add(1);
             return false;
         }
+        session.moved = session
+            .moved
+            .saturating_add(u32::from(x.unsigned_abs()))
+            .saturating_add(u32::from(y.unsigned_abs()));
         if let Some(direction) = session.recognizer.motion(x, y, Instant::now().as_millis()) {
+            session.any_fired = true;
             if let Some((key, modifiers)) = shortcut(session.values[direction as usize]) {
                 let _ = SHORTCUTS.try_send(Shortcut {
                     key,
@@ -380,6 +526,8 @@ mod tests {
     }
     #[test]
     fn only_shortcuts_can_be_gesture_outputs() {
+        use rmk_types::keycode::ConsumerKey;
+
         assert!(shortcut(crate::k!(A)).is_some());
         assert!(
             shortcut(KeyAction::Single(Action::KeyWithModifier(
@@ -388,9 +536,42 @@ mod tests {
             )))
             .is_some()
         );
+        // Consumer / Media keys (both HidKeyCode alias and KeyCode::Consumer) are accepted.
+        assert_eq!(
+            shortcut(crate::k!(AudioVolUp)),
+            Some((HidKeyCode::AudioVolUp, ModifierCombination::new()))
+        );
+        assert_eq!(
+            shortcut(crate::k!(MediaPlayPause)),
+            Some((HidKeyCode::MediaPlayPause, ModifierCombination::new()))
+        );
+        assert_eq!(
+            shortcut(KeyAction::Single(Action::Key(KeyCode::Consumer(ConsumerKey::Mute)))),
+            Some((HidKeyCode::AudioMute, ModifierCombination::new()))
+        );
+        // MouseBtn1..=MouseBtn5 tap clicks are accepted.
+        for btn in [
+            HidKeyCode::MouseBtn1,
+            HidKeyCode::MouseBtn2,
+            HidKeyCode::MouseBtn3,
+            HidKeyCode::MouseBtn4,
+            HidKeyCode::MouseBtn5,
+        ] {
+            assert_eq!(
+                shortcut(KeyAction::Single(Action::Key(KeyCode::Hid(btn)))),
+                Some((btn, ModifierCombination::new()))
+            );
+        }
+        // Bare modifiers, higher mouse buttons, mouse movement/wheel, layers, macros, users stay blocked.
         for action in [
-            crate::k!(MouseBtn1),
-            crate::k!(AudioVolUp),
+            KeyAction::Single(Action::Modifier(ModifierCombination::new().with_left_ctrl(true))),
+            crate::k!(MouseBtn6),
+            crate::k!(MouseUp),
+            crate::k!(MouseWheelUp),
+            KeyAction::Single(Action::KeyWithModifier(
+                HidKeyCode::MouseBtn1,
+                ModifierCombination::new().with_left_ctrl(true),
+            )),
             crate::mo!(1),
             KeyAction::Single(Action::TriggerMacro(0)),
             KeyAction::Single(Action::User(28)),
@@ -398,6 +579,38 @@ mod tests {
         ] {
             assert!(shortcut(action).is_none());
         }
+    }
+
+    #[test]
+    fn repeatable_flicks_require_cooldown_and_quiet_gap() {
+        // 1. Continuous fast coasting past 160ms must never double-fire without a quiet gap.
+        let mut coasting = Recognizer::new(80);
+        assert_eq!(coasting.motion(80, 0, 0), Some(Direction::Right));
+        for step in 1..=20 {
+            assert_eq!(coasting.motion(30, 0, step * 15), None);
+        }
+        // Once a >= 45ms poll gap occurs after >= 160ms, a fresh flick fires.
+        assert_eq!(coasting.motion(80, 0, 300 + 45), Some(Direction::Right));
+
+        // 2. Poll gap >= 45ms alone is NOT enough if cooldown < 160ms.
+        let mut too_soon = Recognizer::new(80);
+        assert_eq!(too_soon.motion(80, 0, 0), Some(Direction::Right));
+        assert_eq!(too_soon.motion(80, 0, 100), None);
+        // After that premature fast frame at t=100, continuous motion at t=160 still stays blocked.
+        assert_eq!(too_soon.motion(80, 0, 120), None);
+        assert_eq!(too_soon.motion(80, 0, 140), None);
+        assert_eq!(too_soon.motion(80, 0, 160), None);
+        // Pausing >= 45ms after t=160 re-arms cleanly.
+        assert_eq!(too_soon.motion(-80, 0, 205), Some(Direction::Left));
+
+        // 3. Sustained low-travel (|x| + |y| <= 3 for >= 45ms) satisfies quiet gap.
+        let mut low_travel = Recognizer::new(80);
+        assert_eq!(low_travel.motion(0, -80, 10), Some(Direction::Up));
+        for t in [25, 40, 55, 70, 85, 100, 115, 130, 145, 160, 170] {
+            assert_eq!(low_travel.motion(1, -1, t), None);
+        }
+        // Cooldown (170 - 10 = 160) & quiet gap (70 - 25 = 45) satisfied -> re-armed at t=170.
+        assert_eq!(low_travel.motion(0, 80, 185), Some(Direction::Down));
     }
 
     #[cfg(not(feature = "_no_usb"))]
@@ -515,7 +728,8 @@ mod tests {
             assert!(is_active());
             assert!(is_suppressing_motion());
 
-            // Release ends the active session but keeps motion suppressed for 60ms.
+            // After a flick, release ends the active session and keeps motion suppressed for 60ms.
+            assert!(consume_motion(&keymap, 100, 0));
             release(rel);
             assert!(!is_active());
             assert!(is_suppressing_motion());
@@ -528,6 +742,7 @@ mod tests {
 
             // cancel() immediately clears post-release suppression as well.
             action(&keymap, Action::User(28), press);
+            assert!(consume_motion(&keymap, 100, 0));
             release(rel);
             assert!(is_suppressing_motion());
             cancel();
@@ -538,6 +753,105 @@ mod tests {
             Timer::after_secs(5).await;
             assert!(!is_active());
             release(rel);
+            assert!(!is_suppressing_motion());
+        });
+    }
+
+    #[cfg(not(feature = "_no_usb"))]
+    #[test]
+    fn tap_fires_layer6_slot_or_aml_mb3_fallback_without_post_suppress() {
+        use embassy_time::Timer;
+        use rmk_types::connection::UsbState;
+
+        use crate::config::{BehaviorConfig, PositionalConfig};
+        use crate::keymap::KeymapData;
+        use crate::test_support::test_block_on as block_on;
+
+        crate::test_support::reset_connection_status();
+        #[cfg(feature = "_ble")]
+        crate::ble::sleep::SLEEPING_STATE.store(false, core::sync::atomic::Ordering::Release);
+        crate::state::set_usb_state(UsbState::Configured);
+        SHORTCUTS.clear();
+        cancel();
+
+        let mut layers = [[[KeyAction::No; 7]; 4]; 7];
+        // Raytac/Minew gesture slots
+        layers[5][0][6] = crate::k!(Up);
+        layers[5][1][6] = crate::k!(Down);
+        layers[5][3][6] = crate::k!(Left);
+        layers[6][0][6] = crate::k!(Right);
+        layers[6][1][6] = KeyAction::Single(Action::User(30));
+
+        let mut data = KeymapData::<4, 7, 7>::new(layers);
+        let mut behavior = BehaviorConfig::default();
+        let positional = PositionalConfig::<4, 7>::default();
+        let keymap = block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        configure(Config {
+            trigger_user: 28,
+            cells: [(5, 0, 6), (5, 1, 6), (5, 3, 6), (6, 0, 6), (6, 1, 6)],
+            sensitivity_users: [29, 30, 31],
+            thresholds: [120, 80, 40],
+        });
+
+        block_on(async {
+            let press = KeyboardEvent::key(1, 2, true);
+            let rel = KeyboardEvent { pressed: false, ..press };
+
+            // 1. Tap on Base Layer 0 with (6, 3, 6) == No: no tap action, no 60ms suppress.
+            action(&keymap, Action::User(28), press);
+            assert!(consume_motion(&keymap, 3, 2)); // moved = 5 < 16
+            release(rel);
+            assert!(SHORTCUTS.try_receive().is_err());
+            assert!(!is_suppressing_motion());
+
+            // 2. Tap while AML Layer 2 is active with (6, 3, 6) == No: falls back to MouseBtn3, no suppress.
+            keymap.activate_layer(2);
+            action(&keymap, Action::User(28), press);
+            assert!(consume_motion(&keymap, 4, -3)); // moved = 7 < 16
+            Timer::after_millis(50).await; // < 220ms
+            release(rel);
+            let tap = SHORTCUTS.try_receive().expect("expected AML MouseBtn3 tap fallback");
+            assert_eq!(tap.key, HidKeyCode::MouseBtn3);
+            assert_eq!(tap.modifiers, ModifierCombination::new());
+            assert!(!is_suppressing_motion());
+
+            // 3. Movement >= 16 cancels tap and arms 60ms suppress.
+            action(&keymap, Action::User(28), press);
+            assert!(consume_motion(&keymap, 10, 6)); // moved = 16 >= 16
+            release(rel);
+            assert!(SHORTCUTS.try_receive().is_err());
+            assert!(is_suppressing_motion());
+            cancel();
+
+            // 4. Hold >= 220ms cancels tap and arms 60ms suppress.
+            action(&keymap, Action::User(28), press);
+            Timer::after_millis(220).await;
+            release(rel);
+            assert!(SHORTCUTS.try_receive().is_err());
+            assert!(is_suppressing_motion());
+            cancel();
+
+            // 5. Explicit Raytac virtual cell (6, 3, 6) overrides fallback on any layer.
+            keymap.deactivate_layer(2);
+            keymap.set_action_at(KeyboardEventPos::key_pos(6, 3), 6, crate::k!(AudioMute));
+            action(&keymap, Action::User(28), press);
+            release(rel);
+            let tap = SHORTCUTS.try_receive().expect("expected Layer 6 (3, 6) tap action");
+            assert_eq!(tap.key, HidKeyCode::AudioMute);
+            assert!(!is_suppressing_motion());
+
+            // 6. Legacy cell layout uses Layer 6 (2, 6) as tap slot.
+            configure(Config {
+                trigger_user: 28,
+                cells: [(5, 0, 6), (5, 1, 6), (5, 2, 6), (6, 0, 6), (6, 1, 6)],
+                sensitivity_users: [29, 30, 31],
+                thresholds: [120, 80, 40],
+            });
+            keymap.set_action_at(KeyboardEventPos::key_pos(6, 2), 6, crate::k!(Space));
+            action(&keymap, Action::User(28), press);
+            release(rel);
+            let tap = SHORTCUTS.try_receive().expect("expected legacy Layer 6 (2, 6) tap action");
+            assert_eq!(tap.key, HidKeyCode::Space);
             assert!(!is_suppressing_motion());
         });
     }
@@ -586,12 +900,13 @@ mod tests {
 /// P8 emits bounded taps, never held virtual keys. Keyboard shortcuts and
 /// unmodified media aliases and left/right clicks are accepted; no mouse holds.
 #[cfg(feature = "corex_p8")]
-pub fn queue_trackpad(action: KeyAction, allow_clicks:bool) -> bool {
-    let pair = shortcut(action).or_else(|| match action {
-        KeyAction::Single(Action::Key(KeyCode::Hid(key))) if key.process_as_consumer().is_some() || allow_clicks && matches!(key,HidKeyCode::MouseBtn1|HidKeyCode::MouseBtn2) => Some((key, ModifierCombination::new())),
-        _ => None,
-    });
-    let Some((key, modifiers)) = pair else { return false; };
+pub fn queue_trackpad(action: KeyAction, allow_clicks: bool) -> bool {
+    let Some((key, modifiers)) = shortcut(action) else { return false; };
+    if is_gesture_mouse_click(key)
+        && !(allow_clicks && matches!(key, HidKeyCode::MouseBtn1 | HidKeyCode::MouseBtn2))
+    {
+        return false;
+    }
     let Some(target) = OutputTarget::capture() else { return false; };
     SHORTCUTS.try_send(Shortcut { key, modifiers, target, generation: super::trackpad::generation(), queued: Instant::now(), trackpad: true }).is_ok()
 }

@@ -675,6 +675,48 @@ impl Default for PointingProcessorConfig {
     }
 }
 
+/// Fixed-point denominator (1/64) for scroll velocity acceleration.
+const SCROLL_ACCEL_DEN: i32 = 64;
+
+/// Click-press micro-jitter stabilization window (ms).
+const CLICK_FREEZE_WINDOW: Duration = Duration::from_millis(85);
+/// Breakout threshold (px) during click-press freeze in Cursor mode.
+const CLICK_FREEZE_BREAKOUT_CURSOR: i32 = 6;
+/// Breakout threshold (px) during click-press freeze in Sniper mode.
+const CLICK_FREEZE_BREAKOUT_SNIPER: i32 = 3;
+
+/// Integer-only 1/64 fixed-point scroll velocity acceleration curve calibrated
+/// for the 10ms active pointing poll cadence:
+/// - `speed <= 10`: `64` (`1.0x`, exact fine 1-notch precision)
+/// - `10 < speed <= 27`: linear ramp `64 -> 128` (`1.0x -> 2.0x`)
+/// - `27 < speed <= 54`: linear ramp `128 -> 224` (`2.0x -> 3.5x` cap)
+fn scroll_accel_factor(x: i16, y: i16) -> i32 {
+    let speed = u32::from(x.unsigned_abs().max(y.unsigned_abs()));
+    if speed <= 10 {
+        SCROLL_ACCEL_DEN
+    } else if speed <= 27 {
+        64 + ((speed - 10) * 64 / 17) as i32
+    } else if speed <= 54 {
+        128 + ((speed - 27) * 96 / 27) as i32
+    } else {
+        224
+    }
+}
+
+/// Scale a scroll axis delta by `gain / 64` in `i32` with symmetric rounding.
+fn scale_scroll_axis(v: i16, gain: i32) -> i16 {
+    if v == 0 || gain == SCROLL_ACCEL_DEN {
+        return v;
+    }
+    let num = i32::from(v) * gain;
+    let bias = if num >= 0 {
+        SCROLL_ACCEL_DEN / 2
+    } else {
+        -(SCROLL_ACCEL_DEN / 2)
+    };
+    ((num + bias) / SCROLL_ACCEL_DEN).clamp(i16::MIN as i32, i16::MAX as i32) as i16
+}
+
 /// PointingProcessor that converts motion events to mouse reports
 #[processor(subscribe = [PointingEvent, PointingProcessorEvent])]
 pub struct PointingProcessor<'a> {
@@ -687,6 +729,11 @@ pub struct PointingProcessor<'a> {
     scroll_axis_lock: ScrollAxisLock,
     /// current active mode
     current_mode: PointingMode,
+    /// Click-press micro-jitter freeze tracking
+    freeze_stamp: Option<Instant>,
+    freeze_x: i32,
+    freeze_y: i32,
+    broken_out: bool,
 }
 
 impl<'a> PointingProcessor<'a> {
@@ -698,14 +745,56 @@ impl<'a> PointingProcessor<'a> {
             accumulator: MotionAccumulator::default(),
             scroll_axis_lock: ScrollAxisLock::default(),
             current_mode: PointingMode::default(),
+            freeze_stamp: None,
+            freeze_x: 0,
+            freeze_y: 0,
+            broken_out: false,
         }
     }
 
-    /// Reset fractional motion accumulator and scroll axis lock state
-    /// without changing the current pointing mode.
+    /// Reset fractional motion accumulator, scroll axis lock, and click-freeze
+    /// state without changing the current pointing mode.
     pub fn reset_state(&mut self) {
         self.accumulator.reset();
         self.scroll_axis_lock.reset();
+        self.freeze_stamp = None;
+        self.freeze_x = 0;
+        self.freeze_y = 0;
+        self.broken_out = false;
+    }
+
+    /// Returns `true` when `(dx, dy)` should be suppressed as click-press tremor.
+    fn should_freeze_click(
+        &mut self,
+        press_stamp: Option<Instant>,
+        now: Instant,
+        dx: i16,
+        dy: i16,
+        breakout_px: i32,
+    ) -> bool {
+        let Some(stamp) = press_stamp else {
+            return false;
+        };
+        if now.saturating_duration_since(stamp) >= CLICK_FREEZE_WINDOW {
+            return false;
+        }
+        if self.freeze_stamp != Some(stamp) {
+            self.freeze_stamp = Some(stamp);
+            self.freeze_x = 0;
+            self.freeze_y = 0;
+            self.broken_out = false;
+        }
+        if self.broken_out {
+            return false;
+        }
+        self.freeze_x = self.freeze_x.saturating_add(i32::from(dx));
+        self.freeze_y = self.freeze_y.saturating_add(i32::from(dy));
+        if self.freeze_x.abs().max(self.freeze_y.abs()) >= breakout_px {
+            self.broken_out = true;
+            false
+        } else {
+            true
+        }
     }
 
     /// Set the pointing mode
@@ -770,6 +859,18 @@ impl<'a> PointingProcessor<'a> {
                         let out_y = y.saturating_mul(cursor_config.multiplier_y as i16);
                         let out_x = if cursor_config.invert_x { -out_x } else { out_x };
                         let out_y = if cursor_config.invert_y { -out_y } else { out_y };
+                        if out_x == 0 && out_y == 0 {
+                            return;
+                        }
+                        if self.should_freeze_click(
+                            self.keymap.last_mouse_press(),
+                            Instant::now(),
+                            out_x,
+                            out_y,
+                            CLICK_FREEZE_BREAKOUT_CURSOR,
+                        ) {
+                            return;
+                        }
                         MouseReport {
                             buttons,
                             x: out_x,
@@ -779,18 +880,23 @@ impl<'a> PointingProcessor<'a> {
                         }
                     }
                     PointingMode::Scroll(scroll_config) => {
+                        let x_enabled = scroll_config.multiplier_x != 0 && scroll_config.divisor_x != 0;
+                        let y_enabled = scroll_config.multiplier_y != 0 && scroll_config.divisor_y != 0;
                         let (scroll_x, scroll_y) = if scroll_config.axis_lock {
                             self.scroll_axis_lock.filter(
                                 x,
                                 y,
-                                scroll_config.multiplier_x != 0 && scroll_config.divisor_x != 0,
-                                scroll_config.multiplier_y != 0 && scroll_config.divisor_y != 0,
+                                x_enabled,
+                                y_enabled,
                                 Instant::now(),
                                 &mut self.accumulator,
                             )
                         } else {
-                            (x, y)
+                            (if x_enabled { x } else { 0 }, if y_enabled { y } else { 0 })
                         };
+                        let gain = scroll_accel_factor(scroll_x, scroll_y);
+                        let scroll_x = scale_scroll_axis(scroll_x, gain);
+                        let scroll_y = scale_scroll_axis(scroll_y, gain);
                         let (sx, sy) = self.accumulator.accumulate(
                             scroll_x,
                             scroll_y,
@@ -825,6 +931,15 @@ impl<'a> PointingProcessor<'a> {
                         }
                         let out_x = if sniper_config.invert_x { -sx } else { sx };
                         let out_y = if sniper_config.invert_y { -sy } else { sy };
+                        if self.should_freeze_click(
+                            self.keymap.last_mouse_press(),
+                            Instant::now(),
+                            out_x,
+                            out_y,
+                            CLICK_FREEZE_BREAKOUT_SNIPER,
+                        ) {
+                            return;
+                        }
                         MouseReport {
                             buttons,
                             x: out_x,
@@ -2643,5 +2758,241 @@ mod tests {
             assert!(USB_REPORT_CHANNEL.try_receive().is_err());
         }));
         assert!(matches!(result, Either::Second(())));
+    }
+
+    #[test]
+    fn test_scroll_accel_curve_boundaries_and_monotonicity() {
+        assert_eq!(scroll_accel_factor(0, 0), 64);
+        assert_eq!(scroll_accel_factor(10, 0), 64);
+        assert_eq!(scroll_accel_factor(0, -10), 64);
+        assert!(scroll_accel_factor(11, 0) > 64);
+        assert_eq!(scroll_accel_factor(27, 0), 128);
+        assert_eq!(scroll_accel_factor(0, -27), 128);
+        assert!(scroll_accel_factor(28, 0) > 128);
+        assert_eq!(scroll_accel_factor(54, 0), 224);
+        assert_eq!(scroll_accel_factor(127, 0), 224);
+        assert_eq!(scroll_accel_factor(-127, 0), 224);
+
+        let mut prev = 0;
+        for speed in 0..=127i16 {
+            let f = scroll_accel_factor(speed, 0);
+            assert!(f >= prev, "curve must be monotonic at speed={}", speed);
+            assert!((64..=224).contains(&f));
+            prev = f;
+        }
+
+        // Exact 1.0x preservation and symmetric 3.5x scaling
+        assert_eq!(scale_scroll_axis(10, 64), 10);
+        assert_eq!(scale_scroll_axis(-10, 64), -10);
+        assert_eq!(scale_scroll_axis(60, 224), 210);
+        assert_eq!(scale_scroll_axis(-60, 224), -210);
+    }
+
+    #[cfg(not(feature = "_no_usb"))]
+    #[test]
+    fn test_scroll_velocity_accel_slow_precision_vs_fast_flick_and_zero_divisor() {
+        use rmk_types::action::KeyAction;
+        use rmk_types::connection::UsbState;
+
+        use crate::channel::USB_REPORT_CHANNEL;
+        use crate::config::{BehaviorConfig, PositionalConfig};
+        use crate::event::{AxisEvent, AxisValType};
+        use crate::keymap::KeymapData;
+
+        crate::test_support::reset_connection_status();
+        #[cfg(feature = "_ble")]
+        crate::ble::sleep::SLEEPING_STATE.store(false, core::sync::atomic::Ordering::Release);
+        crate::state::set_usb_state(UsbState::Configured);
+        USB_REPORT_CHANNEL.clear();
+
+        let mut data = KeymapData::<1, 1, 1>::new([[[KeyAction::No]]]);
+        let mut behavior = BehaviorConfig::default();
+        let positional = PositionalConfig::<1, 1>::default();
+        let keymap = block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        let mut processor = PointingProcessor::new(&keymap, PointingProcessorConfig::default());
+
+        let motion = |x, y| PointingEvent {
+            device_id: 0,
+            axes: [
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::X, value: x },
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::Y, value: y },
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::Z, value: 0 },
+            ],
+        };
+
+        block_on(async {
+            // CoreX default divisor_y = 60, horizontal disabled (divisor_x = 0)
+            processor.set_pointing_mode(PointingMode::Scroll(ScrollConfig {
+                multiplier_x: 1,
+                divisor_x: 0,
+                multiplier_y: 1,
+                divisor_y: 60,
+                invert_x: false,
+                invert_y: false,
+                axis_lock: false,
+            }));
+
+            // Slow fine scrolling (speed = 10 <= 10 -> 1.0x): 6 frames of 10 = 1 notch.
+            // Huge disabled-axis X = 100 must NOT disable-bypass or boost Y.
+            for _ in 0..5 {
+                processor.on_pointing_event(motion(100, 10)).await;
+                assert!(USB_REPORT_CHANNEL.try_receive().is_err());
+            }
+            processor.on_pointing_event(motion(100, 10)).await;
+            let Report::MouseReport(slow) = USB_REPORT_CHANNEL.try_receive().unwrap() else {
+                panic!("expected MouseReport");
+            };
+            assert_eq!(slow.wheel, -1);
+            assert_eq!(slow.pan, 0);
+
+            // Fast flick (speed = 60 >= 54 -> 3.5x): 60 * 224 / 64 = 210 -> 3 notches (rem 30).
+            processor.on_pointing_event(motion(0, 60)).await;
+            let Report::MouseReport(fast1) = USB_REPORT_CHANNEL.try_receive().unwrap() else {
+                panic!("expected MouseReport");
+            };
+            assert_eq!(fast1.wheel, -3);
+            assert_eq!(fast1.pan, 0);
+
+            // Second fast frame carries remainder 30: (30 + 210) / 60 = 4 notches.
+            processor.on_pointing_event(motion(0, 60)).await;
+            let Report::MouseReport(fast2) = USB_REPORT_CHANNEL.try_receive().unwrap() else {
+                panic!("expected MouseReport");
+            };
+            assert_eq!(fast2.wheel, -4);
+            assert_eq!(fast2.pan, 0);
+        });
+    }
+
+    #[cfg(not(feature = "_no_usb"))]
+    #[test]
+    fn test_click_freeze_cursor_suppresses_jitter_and_breaks_out() {
+        use rmk_types::action::KeyAction;
+        use rmk_types::connection::UsbState;
+
+        use crate::channel::USB_REPORT_CHANNEL;
+        use crate::config::{BehaviorConfig, PositionalConfig};
+        use crate::event::{AxisEvent, AxisValType};
+        use crate::keymap::KeymapData;
+
+        crate::test_support::reset_connection_status();
+        #[cfg(feature = "_ble")]
+        crate::ble::sleep::SLEEPING_STATE.store(false, core::sync::atomic::Ordering::Release);
+        crate::state::set_usb_state(UsbState::Configured);
+        USB_REPORT_CHANNEL.clear();
+
+        let mut data = KeymapData::<1, 1, 1>::new([[[KeyAction::No]]]);
+        let mut behavior = BehaviorConfig::default();
+        let positional = PositionalConfig::<1, 1>::default();
+        let keymap = block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        let mut processor = PointingProcessor::new(&keymap, PointingProcessorConfig::default());
+
+        let motion = |x, y| PointingEvent {
+            device_id: 0,
+            axes: [
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::X, value: x },
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::Y, value: y },
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::Z, value: 0 },
+            ],
+        };
+
+        block_on(async {
+            // Press MB1 -> enters 85ms click-freeze window (Cursor breakout = 6px).
+            keymap.set_mouse_buttons(0x01);
+
+            // Micro-jitter below 6px is suppressed.
+            processor.on_pointing_event(motion(2, -1)).await;
+            processor.on_pointing_event(motion(3, 1)).await;
+            assert!(USB_REPORT_CHANNEL.try_receive().is_err());
+
+            // Deliberate drag crosses 6px (freeze_x = 5 + 1 = 6) -> breaks out and emits.
+            processor.on_pointing_event(motion(1, 0)).await;
+            let Report::MouseReport(r1) = USB_REPORT_CHANNEL.try_receive().unwrap() else {
+                panic!("expected MouseReport");
+            };
+            assert_eq!((r1.x, r1.y, r1.buttons), (1, 0, 0x01));
+
+            // Subsequent motion during the same press passes through immediately.
+            processor.on_pointing_event(motion(1, 0)).await;
+            let Report::MouseReport(r2) = USB_REPORT_CHANNEL.try_receive().unwrap() else {
+                panic!("expected MouseReport");
+            };
+            assert_eq!((r2.x, r2.y), (1, 0));
+
+            // Second click (double-click) creates a fresh stamp and re-stabilizes.
+            Timer::after_millis(10).await;
+            keymap.set_mouse_buttons(0x00);
+            keymap.set_mouse_buttons(0x01);
+            processor.on_pointing_event(motion(3, 2)).await;
+            assert!(USB_REPORT_CHANNEL.try_receive().is_err());
+
+            // After 85ms window expires, tiny 1px motion passes through normally.
+            Timer::after_millis(85).await;
+            processor.on_pointing_event(motion(1, 0)).await;
+            let Report::MouseReport(r3) = USB_REPORT_CHANNEL.try_receive().unwrap() else {
+                panic!("expected MouseReport");
+            };
+            assert_eq!((r3.x, r3.y), (1, 0));
+        });
+    }
+
+    #[cfg(not(feature = "_no_usb"))]
+    #[test]
+    fn test_click_freeze_sniper_uses_tighter_breakout_and_resets_state() {
+        use rmk_types::action::KeyAction;
+        use rmk_types::connection::UsbState;
+
+        use crate::channel::USB_REPORT_CHANNEL;
+        use crate::config::{BehaviorConfig, PositionalConfig};
+        use crate::event::{AxisEvent, AxisValType};
+        use crate::keymap::KeymapData;
+
+        crate::test_support::reset_connection_status();
+        #[cfg(feature = "_ble")]
+        crate::ble::sleep::SLEEPING_STATE.store(false, core::sync::atomic::Ordering::Release);
+        crate::state::set_usb_state(UsbState::Configured);
+        USB_REPORT_CHANNEL.clear();
+
+        let mut data = KeymapData::<1, 1, 1>::new([[[KeyAction::No]]]);
+        let mut behavior = BehaviorConfig::default();
+        let positional = PositionalConfig::<1, 1>::default();
+        let keymap = block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        let mut processor = PointingProcessor::new(&keymap, PointingProcessorConfig::default());
+        processor.set_pointing_mode(PointingMode::Sniper(SniperConfig {
+            multiplier: 1,
+            divisor: 2,
+            invert_x: false,
+            invert_y: false,
+        }));
+
+        let motion = |x, y| PointingEvent {
+            device_id: 0,
+            axes: [
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::X, value: x },
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::Y, value: y },
+                AxisEvent { typ: AxisValType::Rel, axis: Axis::Z, value: 0 },
+            ],
+        };
+
+        block_on(async {
+            keymap.set_mouse_buttons(0x04); // MB3 press
+
+            // 2px scaled output (4 raw / 2) is suppressed (< 3px Sniper breakout).
+            processor.on_pointing_event(motion(4, 0)).await;
+            assert!(USB_REPORT_CHANNEL.try_receive().is_err());
+
+            // +1px scaled output (2 raw / 2) reaches 3px -> breaks out and emits.
+            processor.on_pointing_event(motion(2, 0)).await;
+            let Report::MouseReport(r) = USB_REPORT_CHANNEL.try_receive().unwrap() else {
+                panic!("expected MouseReport");
+            };
+            assert_eq!((r.x, r.y), (1, 0));
+
+            // reset_state clears freeze tracking cleanly.
+            processor.reset_state();
+            assert_eq!(processor.freeze_stamp, None);
+            assert_eq!(processor.freeze_x, 0);
+            assert_eq!(processor.freeze_y, 0);
+            assert!(!processor.broken_out);
+        });
     }
 }

@@ -14,7 +14,7 @@ def configuration_contract(definition, uid):
     base = tomllib.loads((board / 'keyboard.toml').read_text())
     production = tomllib.loads((board / 'keyboard-raytac-encoder.toml').read_text())
     positions = lambda config: [tuple(map(int, pair)) for pair in
-        re.findall(r'\((\d+),(\d+)\)', config['layout']['map'])]
+        re.findall(r'\((\d+),(\d+)(?:,[RL*])?\)', config['layout']['map'])]
     old, new = positions(base), positions(production)
     if not len(old) == len(new) == len(set(old)) == len(set(new)) == 56:
         raise ValueError('Invalid configuration matrix mapping')

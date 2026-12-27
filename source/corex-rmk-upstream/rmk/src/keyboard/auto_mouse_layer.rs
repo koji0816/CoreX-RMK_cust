@@ -117,6 +117,8 @@ impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
                 || config.prior_idle_time.is_some()
                 || config.keep_on_modifier;
             let device_id = config.device_id;
+            let higher_layer_active =
+                config.ignore_higher_layer && keymap.get_activated_layer() > config.target_layer;
             if entries
                 .push(EntryState {
                     config,
@@ -125,6 +127,7 @@ impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
                     overlap_warned: false,
                     clicked: false,
                     last_typing_key_at: None,
+                    higher_layer_active,
                 })
                 .is_err()
             {
@@ -177,19 +180,13 @@ impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
 
     async fn on_layer_change_event(&mut self, LayerChangeEvent(top): LayerChangeEvent) {
         // Layer turned off externally (MO/TG key etc.) — release our hold.
+        // Also track higher-layer activation (e.g. Scroll L3 / Sniper L7) so
+        // post_click_timeout pauses while on a higher layer and re-arms on return.
         // Physical held-key state is preserved because ActionEvent delivers paired releases.
         let keymap = self.keymap;
-        for entry in self.entries.iter_mut() {
-            if entry.self_activated && !keymap.is_layer_active(entry.config.target_layer) {
-                entry.self_activated = false;
-                entry.deadline = None;
-                entry.clicked = false;
-                trace!(
-                    "auto_mouse_layer: cleared tracking for layer {} (top now {})",
-                    entry.config.target_layer, top
-                );
-            }
-        }
+        layer_change_step(&mut self.entries, &self.held, top, Instant::now(), |layer| {
+            keymap.is_layer_active(layer)
+        });
     }
 
     async fn on_sleep_state_event(&mut self, SleepStateEvent(sleeping): SleepStateEvent) {
@@ -292,6 +289,10 @@ struct EntryState {
     /// Timestamp of the last typing (`NonMouse`) key press observed for this entry,
     /// used to enforce [`AutoMouseLayerConfig::prior_idle_time`].
     last_typing_key_at: Option<Instant>,
+    /// `true` while `config.ignore_higher_layer` is enabled and the topmost active
+    /// layer is strictly above `config.target_layer` (e.g. Scroll L3 or Sniper L7
+    /// over AML L2). Pauses timeout expiry until the higher layer releases.
+    higher_layer_active: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -402,6 +403,49 @@ fn is_entry_paused_by_held(cfg: &AutoMouseLayerConfig, held: &HeldKeys) -> bool 
     mouse_pauses || mod_pauses
 }
 
+fn is_entry_paused(entry: &EntryState, held: &HeldKeys) -> bool {
+    entry.higher_layer_active || is_entry_paused_by_held(&entry.config, held)
+}
+
+fn layer_change_step(
+    entries: &mut [EntryState],
+    held: &HeldKeys,
+    top: u8,
+    now: Instant,
+    is_layer_active: impl Fn(u8) -> bool,
+) {
+    for entry in entries.iter_mut() {
+        let was_higher = entry.higher_layer_active;
+        let now_higher = entry.config.ignore_higher_layer && top > entry.config.target_layer;
+        entry.higher_layer_active = now_higher;
+
+        if entry.self_activated && !is_layer_active(entry.config.target_layer) {
+            entry.self_activated = false;
+            entry.deadline = None;
+            entry.clicked = false;
+            trace!(
+                "auto_mouse_layer: cleared tracking for layer {} (top now {})",
+                entry.config.target_layer, top
+            );
+            continue;
+        }
+
+        if was_higher && !now_higher && entry.self_activated && !is_entry_paused_by_held(&entry.config, held) {
+            if entry.clicked {
+                if let Some(d) = entry
+                    .config
+                    .post_click_timeout
+                    .or_else(|| entry.config.stay_until_mouse_key.then_some(entry.config.timeout))
+                {
+                    entry.deadline = Some(now + d);
+                }
+            } else if !entry.config.stay_until_mouse_key && entry.deadline.is_some() {
+                entry.deadline = Some(now + entry.config.timeout);
+            }
+        }
+    }
+}
+
 /// Whether `entry` should process cursor motion at `now` given the highest active layer `top_layer`.
 ///
 /// - `ignore_higher_layer` applies unconditionally (both before and during activation) so
@@ -424,7 +468,7 @@ fn should_handle_pointing(entry: &EntryState, top_layer: u8, now: Instant) -> bo
 fn earliest_deadline(entries: &[EntryState], held: &HeldKeys) -> Option<Instant> {
     entries
         .iter()
-        .filter(|e| e.self_activated && !is_entry_paused_by_held(&e.config, held))
+        .filter(|e| e.self_activated && !is_entry_paused(e, held))
         .filter_map(|e| e.deadline)
         .min()
 }
@@ -477,7 +521,7 @@ fn timeout_step(entries: &mut [EntryState], now: Instant, held: &HeldKeys) -> Ve
     let mut released: Vec<u8, AUTO_MOUSE_LAYER_MAX_NUM> = Vec::new();
     for i in 0..entries.len() {
         let expired = entries[i].self_activated
-            && !is_entry_paused_by_held(&entries[i].config, held)
+            && !is_entry_paused(&entries[i], held)
             && entries[i].deadline.is_some_and(|d| d <= now);
         if !expired {
             continue;
@@ -768,7 +812,7 @@ fn action_step_with_layer_check(
                 || entry.config.post_click_timeout.is_some()
                 || entry.config.reset_timeout_on_key))
             || (was_keep_mod && entry.config.keep_on_modifier);
-        if !relevant || is_entry_paused_by_held(&entry.config, held) {
+        if !relevant || is_entry_paused(entry, held) {
             continue;
         }
         if entry.clicked
@@ -889,6 +933,7 @@ mod tests {
             overlap_warned: false,
             clicked: false,
             last_typing_key_at: None,
+            higher_layer_active: false,
         }
     }
 
@@ -1873,6 +1918,7 @@ mod tests {
             overlap_warned: false,
             clicked: false,
             last_typing_key_at: None,
+            higher_layer_active: false,
         }
     }
 
@@ -2909,6 +2955,7 @@ mod tests {
             runner.entries[0].deadline = Some(post_click_deadline);
             gesture::action(&keymap, Action::User(28), trigger_press);
             assert!(gesture::is_active());
+            assert!(gesture::consume_motion(&keymap, 100, 0));
             runner.on_pointing_event(motion).await;
             assert!(keymap.is_layer_active(2));
             assert!(runner.entries[0].clicked);
@@ -3411,5 +3458,119 @@ mod tests {
         );
         assert_eq!(released.as_slice(), &[2]);
         assert!(!entries[0].self_activated);
+    }
+
+    #[test]
+    fn higher_layer_pauses_post_click_timeout_and_rearms_on_return() {
+        // corex_style_entry: target_layer = 2, post_click_timeout = 250ms, ignore_higher_layer = true
+        let mut entries = [corex_style_entry()];
+        let mut held = HeldKeys::default();
+        let mb1 = Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn1));
+
+        // 1. Move ball -> AML activates on Layer 2.
+        pointing_step(&mut entries, 0, at(1_000), true, &held);
+        assert!(entries[0].self_activated);
+
+        // 2. Click MB1 -> release arms 250ms post_click_timeout (deadline = 1_350ms).
+        action_step(&mut entries, &mut held, press_at(mb1, 1, 0), at(1_050));
+        action_step(&mut entries, &mut held, release_at(mb1, 1, 0), at(1_100));
+        assert!(entries[0].clicked);
+        assert_eq!(entries[0].deadline, Some(at(1_350)));
+        assert_eq!(earliest_deadline(&entries, &held), Some(at(1_350)));
+
+        // 3. Enter Scroll Layer 3 at t=1_200 -> pauses deadline while higher_layer_active = true.
+        layer_change_step(&mut entries, &held, 3, at(1_200), |l| l == 2 || l == 3);
+        assert!(entries[0].higher_layer_active);
+        assert_eq!(earliest_deadline(&entries, &held), None);
+
+        // 4. Even well past original 1_350ms deadline (e.g. scrolling for 1.5s), AML does not expire.
+        assert!(timeout_step(&mut entries, at(2_700), &held).is_empty());
+        assert!(entries[0].self_activated);
+
+        // 5. Release Layer 3 back to Layer 2 at t=2_800 -> re-arms full 250ms post_click_timeout.
+        layer_change_step(&mut entries, &held, 2, at(2_800), |l| l == 2);
+        assert!(!entries[0].higher_layer_active);
+        assert_eq!(entries[0].deadline, Some(at(3_050)));
+        assert_eq!(earliest_deadline(&entries, &held), Some(at(3_050)));
+
+        // 6. Still active before 3_050ms, expires cleanly at 3_050ms.
+        assert!(timeout_step(&mut entries, at(3_049), &held).is_empty());
+        assert_eq!(timeout_step(&mut entries, at(3_050), &held).as_slice(), &[2]);
+        assert!(!entries[0].self_activated);
+    }
+
+    #[test]
+    fn higher_layer_from_base_and_external_deactivation_do_not_activate_or_rearm_aml() {
+        let mut entries = [corex_style_entry()];
+        let held = HeldKeys::default();
+
+        // Entering Layer 3 from Base (!self_activated) and returning to Base must NOT activate AML.
+        layer_change_step(&mut entries, &held, 3, at(1_000), |l| l == 3);
+        assert!(entries[0].higher_layer_active);
+        assert!(!entries[0].self_activated);
+        layer_change_step(&mut entries, &held, 0, at(2_000), |_| false);
+        assert!(!entries[0].higher_layer_active);
+        assert!(!entries[0].self_activated);
+        assert_eq!(entries[0].deadline, None);
+
+        // If Layer 2 was deactivated externally while on Layer 3, returning must clear tracking, not re-arm.
+        pointing_step(&mut entries, 0, at(3_000), true, &held);
+        entries[0].clicked = true;
+        entries[0].deadline = Some(at(3_250));
+        layer_change_step(&mut entries, &held, 3, at(3_100), |l| l == 2 || l == 3);
+        assert!(entries[0].higher_layer_active);
+        layer_change_step(&mut entries, &held, 0, at(3_500), |_| false);
+        assert!(!entries[0].higher_layer_active);
+        assert!(!entries[0].self_activated);
+        assert!(!entries[0].clicked);
+        assert_eq!(entries[0].deadline, None);
+    }
+
+    #[test]
+    fn runner_on_layer_change_event_pauses_and_rearms_across_scroll_layer() {
+        use rmk_types::action::KeyAction;
+
+        use crate::config::{BehaviorConfig, PositionalConfig};
+        use crate::keymap::KeymapData;
+        use crate::test_support::test_block_on as block_on;
+
+        let mut behavior = BehaviorConfig::default();
+        behavior.auto_mouse_layer.push(corex_style_entry().config).unwrap();
+        let layers = [[[KeyAction::No; 2]; 1]; 4];
+        let mut data: KeymapData<1, 2, 4> = KeymapData::new(layers);
+        let positional = PositionalConfig::<1, 2>::default();
+        let keymap = block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        let mut runner = AutoMouseLayerRunner::new(&keymap);
+
+        block_on(async {
+            // Activate AML Layer 2 and simulate a completed click with 250ms post_click_timeout.
+            assert!(keymap.activate_layer_if_inactive(2));
+            runner.entries[0].self_activated = true;
+            runner.entries[0].clicked = true;
+            let initial_deadline = Instant::now() + Duration::from_millis(250);
+            runner.entries[0].deadline = Some(initial_deadline);
+            assert_eq!(runner.deadline(), Some(initial_deadline));
+
+            // Enter Scroll Layer 3 -> runner deadline becomes None (paused).
+            keymap.activate_layer(3);
+            runner.on_layer_change_event(LayerChangeEvent::new(3)).await;
+            assert!(runner.entries[0].higher_layer_active);
+            assert_eq!(runner.deadline(), None);
+
+            // Wait past the original 250ms deadline while on Layer 3.
+            Timer::after_millis(300).await;
+            runner.on_deadline().await;
+            assert!(keymap.is_layer_active(2));
+            assert!(runner.entries[0].self_activated);
+
+            // Leave Layer 3 back to Layer 2 -> re-arms a fresh 250ms post_click_timeout.
+            let before_return = Instant::now();
+            keymap.deactivate_layer(3);
+            runner.on_layer_change_event(LayerChangeEvent::new(2)).await;
+            assert!(!runner.entries[0].higher_layer_active);
+            let rearmed = runner.deadline().expect("must re-arm post_click_timeout on return");
+            assert!(rearmed >= before_return + Duration::from_millis(250));
+            assert!(keymap.is_layer_active(2));
+        });
     }
 }

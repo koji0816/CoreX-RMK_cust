@@ -12,16 +12,29 @@ steps = [{ tap = { pos = [7, 4], duration = 30 } }, { delay = 300 }]
 expect = [["Language1"], []]
 
 [[test]]
-name = "quick_tap_re_press_repeats_eisu_instead_of_layer"
+name = "quick_tap_eisu_re_press_still_activates_layer_1"
 steps = [
   { tap = { pos = [7, 3], duration = 30 } },
   { delay = 80 },
   { press = [7, 3] },
-  { delay = 250 },
+  { delay = 220 },
+  { tap = { pos = [4, 1], duration = 30 } },
   { release = [7, 3] },
   { delay = 300 },
 ]
-expect = [["Language2"], [], ["Language2"], []]
+expect = [["Language2"], [], ["Kc1"], []]
+
+[[test]]
+name = "quick_tap_f13_re_press_repeats_f13_instead_of_layer"
+steps = [
+  { tap = { pos = [3, 4], duration = 30 } },
+  { delay = 80 },
+  { press = [3, 4] },
+  { delay = 250 },
+  { release = [3, 4] },
+  { delay = 300 },
+]
+expect = [["F13"], [], ["F13"], []]
 
 [[test]]
 name = "hold_numbers_then_return_to_base"

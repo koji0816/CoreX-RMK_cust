@@ -21,6 +21,38 @@ pub enum OsMode {
 static USB_IS_MAC: AtomicBool = AtomicBool::new(false);
 static BLE_MAC_PROFILE_MASK: AtomicU8 = AtomicU8::new(0);
 
+const OVERRIDE_AUTO: u8 = 0;
+const OVERRIDE_MAC: u8 = 1;
+const OVERRIDE_WIN: u8 = 2;
+
+/// Per-slot manual OS mode override:
+/// - Indices `0..8`: BLE profiles `0..7`
+/// - Index `8`: USB transport
+/// Values: `0 = Auto`, `1 = ForceMac`, `2 = ForceWin`.
+static SLOT_OVERRIDE: [AtomicU8; 9] = [
+    AtomicU8::new(OVERRIDE_AUTO),
+    AtomicU8::new(OVERRIDE_AUTO),
+    AtomicU8::new(OVERRIDE_AUTO),
+    AtomicU8::new(OVERRIDE_AUTO),
+    AtomicU8::new(OVERRIDE_AUTO),
+    AtomicU8::new(OVERRIDE_AUTO),
+    AtomicU8::new(OVERRIDE_AUTO),
+    AtomicU8::new(OVERRIDE_AUTO),
+    AtomicU8::new(OVERRIDE_AUTO),
+];
+
+/// Map a [`ConnectionStatus`] snapshot to its override slot index:
+/// `0..8` for BLE profiles `0..7`, `8` for USB.
+fn slot_index(status: ConnectionStatus) -> Option<usize> {
+    match status.decide_active().unwrap_or(status.preferred) {
+        ConnectionType::Usb => Some(8),
+        ConnectionType::Ble => {
+            let profile = status.ble.profile as usize;
+            if profile < 8 { Some(profile) } else { None }
+        }
+    }
+}
+
 /// Configure which transports/BLE profiles use [`OsMode::Mac`].
 ///
 /// - `usb`: OS mode when USB is the active (or preferred fallback) transport.
@@ -30,9 +62,52 @@ pub fn configure(usb: OsMode, ble_mac_profile_mask: u8) {
     BLE_MAC_PROFILE_MASK.store(ble_mac_profile_mask, Ordering::Release);
 }
 
-/// Reset configuration back to default passthrough (`OsMode::Windows`, mask `0`).
+/// Clear all per-slot manual OS mode overrides back to automatic detection.
+pub fn reset_overrides() {
+    for slot in &SLOT_OVERRIDE {
+        slot.store(OVERRIDE_AUTO, Ordering::Release);
+    }
+}
+
+/// Reset configuration back to default passthrough (`OsMode::Windows`, mask `0`)
+/// and clear all per-slot manual overrides.
 pub fn reset_config() {
     configure(OsMode::Windows, 0);
+    reset_overrides();
+}
+
+/// Toggle the effective OS mode for the currently active connection slot
+/// (USB or active BLE profile) and return the resulting [`OsMode`].
+pub fn toggle_current_slot() -> OsMode {
+    let status = crate::state::current_connection_status();
+    let next = match current_os_mode() {
+        OsMode::Mac => OsMode::Windows,
+        OsMode::Windows => OsMode::Mac,
+    };
+    if let Some(idx) = slot_index(status) {
+        let code = match next {
+            OsMode::Mac => OVERRIDE_MAC,
+            OsMode::Windows => OVERRIDE_WIN,
+        };
+        SLOT_OVERRIDE[idx].store(code, Ordering::Release);
+    }
+    next
+}
+
+/// Force the currently active connection slot to [`OsMode::Mac`].
+pub fn set_current_slot_mac() {
+    let status = crate::state::current_connection_status();
+    if let Some(idx) = slot_index(status) {
+        SLOT_OVERRIDE[idx].store(OVERRIDE_MAC, Ordering::Release);
+    }
+}
+
+/// Force the currently active connection slot to [`OsMode::Windows`].
+pub fn set_current_slot_win() {
+    let status = crate::state::current_connection_status();
+    if let Some(idx) = slot_index(status) {
+        SLOT_OVERRIDE[idx].store(OVERRIDE_WIN, Ordering::Release);
+    }
 }
 
 /// Pure helper resolving the effective [`OsMode`] from a [`ConnectionStatus`] snapshot.
@@ -56,9 +131,17 @@ pub fn resolve_os_mode(status: ConnectionStatus, usb_is_mac: bool, ble_mac_profi
     }
 }
 
-/// Return the [`OsMode`] corresponding to the current connection status.
+/// Return the [`OsMode`] corresponding to the current connection status,
+/// honoring any per-slot manual override before falling back to automatic detection.
 pub fn current_os_mode() -> OsMode {
     let status = crate::state::current_connection_status();
+    if let Some(idx) = slot_index(status) {
+        match SLOT_OVERRIDE[idx].load(Ordering::Acquire) {
+            OVERRIDE_MAC => return OsMode::Mac,
+            OVERRIDE_WIN => return OsMode::Windows,
+            _ => {}
+        }
+    }
     let usb_is_mac = USB_IS_MAC.load(Ordering::Acquire);
     let ble_mask = BLE_MAC_PROFILE_MASK.load(Ordering::Acquire);
     resolve_os_mode(status, usb_is_mac, ble_mask)
@@ -105,6 +188,50 @@ pub fn translate_hid_for_mode(
         return (HidKeyCode::No, swap_ctrl_gui(eff));
     }
 
+    // 0. Plain-key / shift-only translations that apply even when `mods` has no Ctrl/Alt/Gui:
+    //    - Browser / Finder Back & Forward: WwwBack -> Cmd+[, WwwForward -> Cmd+].
+    //    - Line navigation: Home / Shift+Home -> Cmd(+Shift)+Left, End / Shift+End -> Cmd(+Shift)+Right.
+    //    - Document navigation: LCtrl(+Shift)+Home -> Cmd(+Shift)+Up, LCtrl(+Shift)+End -> Cmd(+Shift)+Down.
+    if mods.into_bits() == 0 {
+        match key {
+            HidKeyCode::WwwBack => return (HidKeyCode::LeftBracket, ModifierCombination::LGUI),
+            HidKeyCode::WwwForward => return (HidKeyCode::RightBracket, ModifierCombination::LGUI),
+            _ => {}
+        }
+    }
+
+    let no_non_shift_mods = !mods.left_ctrl()
+        && !mods.left_alt()
+        && !mods.left_gui()
+        && !mods.right_ctrl()
+        && !mods.right_alt()
+        && !mods.right_gui();
+    let lctrl_and_optional_shift = mods.left_ctrl()
+        && !mods.left_alt()
+        && !mods.left_gui()
+        && !mods.right_ctrl()
+        && !mods.right_alt()
+        && !mods.right_gui();
+
+    if matches!(key, HidKeyCode::Home | HidKeyCode::End) {
+        if no_non_shift_mods {
+            let target = if key == HidKeyCode::Home {
+                HidKeyCode::Left
+            } else {
+                HidKeyCode::Right
+            };
+            return (target, mods.with_left_gui(true));
+        }
+        if lctrl_and_optional_shift {
+            let target = if key == HidKeyCode::Home {
+                HidKeyCode::Up
+            } else {
+                HidKeyCode::Down
+            };
+            return (target, mods.with_left_ctrl(false).with_left_gui(true));
+        }
+    }
+
     // Plain non-modifier keys (A, LANG1, LANG2, Space, Enter, etc.) pass through unchanged.
     if mods.into_bits() == 0 {
         return (key, mods);
@@ -115,22 +242,22 @@ pub fn translate_hid_for_mode(
     if matches!(
         key,
         HidKeyCode::Left | HidKeyCode::Right | HidKeyCode::Backspace | HidKeyCode::Delete
-    ) && mods.left_ctrl()
-        && !mods.left_alt()
-        && !mods.left_gui()
-        && !mods.right_ctrl()
-        && !mods.right_alt()
-        && !mods.right_gui()
+    ) && lctrl_and_optional_shift
     {
         return (key, mods.with_left_ctrl(false).with_left_alt(true));
     }
 
-    // 2. Range Screenshot: Win+Shift+S -> Cmd+Shift+4.
+    // 2. Preserve C(Tab) / C+S(Tab) for browser/IDE tab switching instead of swapping to Cmd+Tab.
+    if key == HidKeyCode::Tab && lctrl_and_optional_shift {
+        return (key, mods);
+    }
+
+    // 3. Range Screenshot: Win+Shift+S -> Cmd+Shift+4.
     if key == HidKeyCode::S && mods == ModifierCombination::new().with_left_gui(true).with_left_shift(true) {
         return (HidKeyCode::Kc4, mods);
     }
 
-    // 3. Redo: Ctrl+Y -> Cmd+Shift+Z.
+    // 4. Redo: Ctrl+Y -> Cmd+Shift+Z.
     if key == HidKeyCode::Y && mods == ModifierCombination::new().with_left_ctrl(true) {
         return (
             HidKeyCode::Z,
@@ -138,7 +265,7 @@ pub fn translate_hid_for_mode(
         );
     }
 
-    // 4. File Manager / Finder search: Win+E -> Cmd+Opt+Space.
+    // 5. File Manager / Finder search: Win+E -> Cmd+Opt+Space.
     if key == HidKeyCode::E && mods == ModifierCombination::new().with_left_gui(true) {
         return (
             HidKeyCode::Space,
@@ -146,7 +273,20 @@ pub fn translate_hid_for_mode(
         );
     }
 
-    // 5. General KeyWithModifier: swap Ctrl <-> Gui (Shift/Alt preserved).
+    // 6. Close / Quit app: LAlt+F4 -> Cmd+Q.
+    if key == HidKeyCode::F4 && mods == ModifierCombination::LALT {
+        return (HidKeyCode::Q, ModifierCombination::LGUI);
+    }
+
+    // 7. Lock screen: LGui+L -> Ctrl+Cmd+Q.
+    if key == HidKeyCode::L && mods == ModifierCombination::LGUI {
+        return (
+            HidKeyCode::Q,
+            ModifierCombination::LCTRL | ModifierCombination::LGUI,
+        );
+    }
+
+    // 8. General KeyWithModifier: swap Ctrl <-> Gui (Shift/Alt preserved).
     (key, swap_ctrl_gui(mods))
 }
 
@@ -624,6 +764,214 @@ mod tests {
         );
 
         // Reset restores Windows passthrough
+        reset_config();
+        assert_eq!(current_os_mode(), OsMode::Windows);
+        crate::state::CONNECTION_STATUS.lock(|c| c.set(ConnectionStatus::default()));
+    }
+
+    #[test]
+    fn translate_hid_mac_cross_os_polish_rules() {
+        let empty = ModifierCombination::new();
+
+        // Preserve C(Tab) / C+S(Tab) in Mac mode
+        assert_eq!(
+            translate_hid_for_mode(OsMode::Mac, HidKeyCode::Tab, ModifierCombination::LCTRL),
+            (HidKeyCode::Tab, ModifierCombination::LCTRL)
+        );
+        assert_eq!(
+            translate_hid_for_mode(
+                OsMode::Mac,
+                HidKeyCode::Tab,
+                ModifierCombination::LCTRL | ModifierCombination::LSHIFT
+            ),
+            (HidKeyCode::Tab, ModifierCombination::LCTRL | ModifierCombination::LSHIFT)
+        );
+        assert_eq!(
+            translate_hid_for_mode(
+                OsMode::Mac,
+                HidKeyCode::Tab,
+                ModifierCombination::LCTRL | ModifierCombination::RSHIFT
+            ),
+            (HidKeyCode::Tab, ModifierCombination::LCTRL | ModifierCombination::RSHIFT)
+        );
+        // Plain Tab remains unchanged; LCtrl+LAlt+Tab falls through to general swap
+        assert_eq!(
+            translate_hid_for_mode(OsMode::Mac, HidKeyCode::Tab, empty),
+            (HidKeyCode::Tab, empty)
+        );
+        assert_eq!(
+            translate_hid_for_mode(
+                OsMode::Mac,
+                HidKeyCode::Tab,
+                ModifierCombination::LCTRL | ModifierCombination::LALT
+            ),
+            (HidKeyCode::Tab, ModifierCombination::LGUI | ModifierCombination::LALT)
+        );
+
+        // Home / End -> Cmd(+Shift)+Left / Right
+        assert_eq!(
+            translate_hid_for_mode(OsMode::Mac, HidKeyCode::Home, empty),
+            (HidKeyCode::Left, ModifierCombination::LGUI)
+        );
+        assert_eq!(
+            translate_hid_for_mode(OsMode::Mac, HidKeyCode::Home, ModifierCombination::LSHIFT),
+            (HidKeyCode::Left, ModifierCombination::LGUI | ModifierCombination::LSHIFT)
+        );
+        assert_eq!(
+            translate_hid_for_mode(OsMode::Mac, HidKeyCode::Home, ModifierCombination::RSHIFT),
+            (HidKeyCode::Left, ModifierCombination::LGUI | ModifierCombination::RSHIFT)
+        );
+        assert_eq!(
+            translate_hid_for_mode(OsMode::Mac, HidKeyCode::End, empty),
+            (HidKeyCode::Right, ModifierCombination::LGUI)
+        );
+        assert_eq!(
+            translate_hid_for_mode(OsMode::Mac, HidKeyCode::End, ModifierCombination::LSHIFT),
+            (HidKeyCode::Right, ModifierCombination::LGUI | ModifierCombination::LSHIFT)
+        );
+
+        // LCtrl(+Shift)+Home / End -> Cmd(+Shift)+Up / Down
+        assert_eq!(
+            translate_hid_for_mode(OsMode::Mac, HidKeyCode::Home, ModifierCombination::LCTRL),
+            (HidKeyCode::Up, ModifierCombination::LGUI)
+        );
+        assert_eq!(
+            translate_hid_for_mode(
+                OsMode::Mac,
+                HidKeyCode::Home,
+                ModifierCombination::LCTRL | ModifierCombination::LSHIFT
+            ),
+            (HidKeyCode::Up, ModifierCombination::LGUI | ModifierCombination::LSHIFT)
+        );
+        assert_eq!(
+            translate_hid_for_mode(OsMode::Mac, HidKeyCode::End, ModifierCombination::LCTRL),
+            (HidKeyCode::Down, ModifierCombination::LGUI)
+        );
+        assert_eq!(
+            translate_hid_for_mode(
+                OsMode::Mac,
+                HidKeyCode::End,
+                ModifierCombination::LCTRL | ModifierCombination::LSHIFT
+            ),
+            (HidKeyCode::Down, ModifierCombination::LGUI | ModifierCombination::LSHIFT)
+        );
+
+        // Alt+Home falls through to general swap (not line/doc nav)
+        assert_eq!(
+            translate_hid_for_mode(OsMode::Mac, HidKeyCode::Home, ModifierCombination::LALT),
+            (HidKeyCode::Home, ModifierCombination::LALT)
+        );
+
+        // LAlt+F4 -> Cmd+Q
+        assert_eq!(
+            translate_hid_for_mode(OsMode::Mac, HidKeyCode::F4, ModifierCombination::LALT),
+            (HidKeyCode::Q, ModifierCombination::LGUI)
+        );
+        assert_eq!(
+            translate_hid_for_mode(OsMode::Mac, HidKeyCode::F4, empty),
+            (HidKeyCode::F4, empty)
+        );
+        assert_eq!(
+            translate_hid_for_mode(
+                OsMode::Mac,
+                HidKeyCode::F4,
+                ModifierCombination::LALT | ModifierCombination::LSHIFT
+            ),
+            (HidKeyCode::F4, ModifierCombination::LALT | ModifierCombination::LSHIFT)
+        );
+
+        // LGui+L -> Ctrl+Cmd+Q
+        assert_eq!(
+            translate_hid_for_mode(OsMode::Mac, HidKeyCode::L, ModifierCombination::LGUI),
+            (HidKeyCode::Q, ModifierCombination::LCTRL | ModifierCombination::LGUI)
+        );
+        assert_eq!(
+            translate_hid_for_mode(OsMode::Mac, HidKeyCode::L, ModifierCombination::LCTRL),
+            (HidKeyCode::L, ModifierCombination::LGUI)
+        );
+        assert_eq!(
+            translate_hid_for_mode(OsMode::Mac, HidKeyCode::L, empty),
+            (HidKeyCode::L, empty)
+        );
+
+        // WwwBack / WwwForward -> Cmd+[ / Cmd+]
+        assert_eq!(
+            translate_hid_for_mode(OsMode::Mac, HidKeyCode::WwwBack, empty),
+            (HidKeyCode::LeftBracket, ModifierCombination::LGUI)
+        );
+        assert_eq!(
+            translate_hid_for_mode(OsMode::Mac, HidKeyCode::WwwForward, empty),
+            (HidKeyCode::RightBracket, ModifierCombination::LGUI)
+        );
+
+        // Windows mode leaves all of them untouched
+        for (k, m) in [
+            (HidKeyCode::Tab, ModifierCombination::LCTRL),
+            (HidKeyCode::Home, empty),
+            (HidKeyCode::End, ModifierCombination::LCTRL),
+            (HidKeyCode::F4, ModifierCombination::LALT),
+            (HidKeyCode::L, ModifierCombination::LGUI),
+            (HidKeyCode::WwwBack, empty),
+            (HidKeyCode::WwwForward, empty),
+        ] {
+            assert_eq!(translate_hid_for_mode(OsMode::Windows, k, m), (k, m));
+        }
+    }
+
+    #[test]
+    fn per_slot_manual_overrides_are_isolated_and_reset_clears_them() {
+        let _lock = config_lock().lock().unwrap();
+        let _reset = ConfigResetGuard;
+        reset_config();
+        crate::state::CONNECTION_STATUS.lock(|c| c.set(ConnectionStatus::default()));
+
+        // Auto config: USB = Mac, BLE 0 = Mac, BLE 1..7 = Windows
+        configure(OsMode::Mac, 1 << 0);
+
+        // USB starts as Mac; toggle flips USB to Windows without affecting BLE 0
+        crate::state::set_usb_state(UsbState::Configured);
+        assert_eq!(current_os_mode(), OsMode::Mac);
+        assert_eq!(toggle_current_slot(), OsMode::Windows);
+        assert_eq!(current_os_mode(), OsMode::Windows);
+
+        // BLE 0 is unaffected (still Auto -> Mac)
+        crate::state::set_usb_state(UsbState::Disabled);
+        crate::state::set_ble_profile(0);
+        crate::state::set_ble_state(BleState::Connected);
+        assert_eq!(current_os_mode(), OsMode::Mac);
+
+        // BLE 2 starts as Auto -> Windows; set_current_slot_mac forces it to Mac
+        crate::state::set_ble_profile(2);
+        crate::state::set_ble_state(BleState::Connected);
+        assert_eq!(current_os_mode(), OsMode::Windows);
+        set_current_slot_mac();
+        assert_eq!(current_os_mode(), OsMode::Mac);
+
+        // BLE 1 remains Auto -> Windows
+        crate::state::set_ble_profile(1);
+        crate::state::set_ble_state(BleState::Connected);
+        assert_eq!(current_os_mode(), OsMode::Windows);
+
+        // Returning to USB remembers ForceWin; set_current_slot_mac flips it back
+        crate::state::set_usb_state(UsbState::Configured);
+        crate::state::set_preferred_connection(ConnectionType::Usb);
+        assert_eq!(current_os_mode(), OsMode::Windows);
+        set_current_slot_mac();
+        assert_eq!(current_os_mode(), OsMode::Mac);
+        set_current_slot_win();
+        assert_eq!(current_os_mode(), OsMode::Windows);
+
+        // reset_overrides restores Auto resolution (USB -> Mac, BLE 2 -> Windows)
+        reset_overrides();
+        assert_eq!(current_os_mode(), OsMode::Mac);
+        crate::state::set_usb_state(UsbState::Disabled);
+        crate::state::set_ble_profile(2);
+        crate::state::set_ble_state(BleState::Connected);
+        assert_eq!(current_os_mode(), OsMode::Windows);
+
+        // reset_config also clears overrides
+        set_current_slot_mac();
+        assert_eq!(current_os_mode(), OsMode::Mac);
         reset_config();
         assert_eq!(current_os_mode(), OsMode::Windows);
         crate::state::CONNECTION_STATUS.lock(|c| c.set(ConnectionStatus::default()));

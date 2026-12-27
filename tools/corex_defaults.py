@@ -21,7 +21,7 @@ PRESETS = {
 
 
 def positions(config):
-    cells = [tuple(map(int, cell)) for cell in re.findall(r'\((\d+),(\d+)\)', config['layout']['map'])]
+    cells = [tuple(map(int, cell)) for cell in re.findall(r'\((\d+),(\d+)(?:,[RL*])?\)', config['layout']['map'])]
     if len(cells) != 56 or set(cells) != {(r, c) for r in range(8) for c in range(7)}:
         raise ValueError('Invalid physical matrix mapping')
     return cells

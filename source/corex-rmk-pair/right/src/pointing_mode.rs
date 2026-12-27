@@ -13,6 +13,7 @@ const SNIPER_LAYER: u8 = 7;
 const CARET_LAYER: u8 = 8;
 const SNIPER_DIVISOR: u8 = 3;
 const CARET_THRESHOLD: i16 = 40;
+const POINTING_HOLD_WAKE_THRESHOLD: u16 = 8;
 
 fn mode_for_layer(layer: u8, scroll_divisor: u8, invert_x: bool, invert_y: bool) -> PointingMode {
     match layer {
@@ -59,6 +60,7 @@ pub struct PointingModeController<'a, const N: usize> {
     aml_enabled: bool,
     scales: [crate::paw_wire::Scale; N],
     cursor_gain: i32,
+    pending_hold_travel: u16,
 }
 
 impl<const N: usize> PollingProcessor for PointingModeController<'_, N> {
@@ -80,6 +82,7 @@ impl<const N: usize> PollingProcessor for PointingModeController<'_, N> {
                     #[cfg(feature="left-modules")]
                     self.remote.sync();
                     gesture::cancel();
+                    self.pending_hold_travel = 0;
                     self.refresh().await;
                 }
                 Either::Second(event) => self.process(event).await,
@@ -115,6 +118,7 @@ impl<'a, const N: usize> PointingModeController<'a, N> {
             aml_enabled,
             scales: core::array::from_fn(|_| Default::default()),
             cursor_gain: 0,
+            pending_hold_travel: 0,
         }
     }
     fn reset_scales(&mut self) {
@@ -123,6 +127,9 @@ impl<'a, const N: usize> PointingModeController<'a, N> {
         }
     }
     async fn refresh(&mut self) {
+        if !rmk::keyboard::has_pending_pointing_hold() {
+            self.pending_hold_travel = 0;
+        }
         // Read the current layer, including a stored default layer at startup.
         #[cfg(feature="left-modules")]
         self.remote.refresh_mode();
@@ -187,12 +194,25 @@ impl<'a, const N: usize> PointingModeController<'a, N> {
         if gesture::consume_motion(self.keymap, gesture_x, gesture_y)
             || gesture::is_suppressing_motion()
         {
+            self.pending_hold_travel = 0;
             self.reset_scales();
             for output in &mut self.outputs {
                 output.reset_state();
             }
             return;
         }
+        if rmk::keyboard::has_pending_pointing_hold() {
+            self.pending_hold_travel = self
+                .pending_hold_travel
+                .saturating_add(raw_x.unsigned_abs())
+                .saturating_add(raw_y.unsigned_abs());
+            if self.pending_hold_travel >= POINTING_HOLD_WAKE_THRESHOLD {
+                self.pending_hold_travel = 0;
+                rmk::keyboard::signal_pointing_hold_wake();
+            }
+            return;
+        }
+        self.pending_hold_travel = 0;
         match self.last {
             Some(PointingMode::Scroll(_)) | Some(PointingMode::Caret(_)) => {}
             Some(PointingMode::Sniper(_)) => {

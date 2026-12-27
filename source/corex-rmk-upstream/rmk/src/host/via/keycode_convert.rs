@@ -71,6 +71,9 @@ pub(crate) fn to_via_keycode(key_action: KeyAction) -> u16 {
                 KeyboardAction::ComboOff => 0x7c51,
                 KeyboardAction::ComboToggle => 0x7c52,
                 KeyboardAction::CapsWordToggle => 0x7c73,
+                KeyboardAction::OsModeMac => 0x701b,
+                KeyboardAction::OsModeWin => 0x701c,
+                KeyboardAction::OsModeToggle => 0x701d,
                 _ => {
                     warn!("KeyboardAction: {:?} vial is not supported yet", c);
                     0
@@ -208,6 +211,10 @@ pub(crate) fn from_via_keycode(via_keycode: u16) -> KeyAction {
             let index = (via_keycode & 0xFF) as u8;
             KeyAction::Morse(index)
         }
+        // QMK/Vial v6 Magic Ctrl/GUI swap keycodes (CG_SWAP, CG_NORM, CG_TOGG)
+        0x701B => KeyAction::Single(Action::KeyboardControl(KeyboardAction::OsModeMac)),
+        0x701C => KeyAction::Single(Action::KeyboardControl(KeyboardAction::OsModeWin)),
+        0x701D => KeyAction::Single(Action::KeyboardControl(KeyboardAction::OsModeToggle)),
         0x7000..=0x701F => {
             // TODO: QMK functions, such as swap ctrl/caps, gui on, haptic, music, clicky, combo, RGB, etc
             warn!("QMK functions {:#X} not supported", via_keycode);
@@ -810,6 +817,17 @@ mod test {
 
         let a = KeyAction::Morse(255);
         assert_eq!(0x57FF, to_via_keycode(a));
+
+        // OS mode manual override keycodes (QMK/Vial v6 CG_SWAP / CG_NORM / CG_TOGG)
+        for (code, action) in [
+            (0x701B, KeyboardAction::OsModeMac),
+            (0x701C, KeyboardAction::OsModeWin),
+            (0x701D, KeyboardAction::OsModeToggle),
+        ] {
+            let ka = KeyAction::Single(Action::KeyboardControl(action));
+            assert_eq!(from_via_keycode(code), ka);
+            assert_eq!(to_via_keycode(ka), code);
+        }
     }
 
     #[test]

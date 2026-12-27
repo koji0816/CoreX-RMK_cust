@@ -123,7 +123,7 @@ pub fn gesture_motion(x: i16, y: i16) -> (i16, i16) {
     (x.saturating_neg(), y.saturating_neg())
 }
 /// Fixed-point velocity multiplier in 1/64 units (64 = 1.00x, capped at 136 = 2.125x).
-/// Uses octagonal distance (max + min/2) per 15ms poll so diagonal flicks match
+/// Uses octagonal distance (max + min/2) per 10ms poll so diagonal flicks match
 /// horizontal/vertical feel, using pure integer math without floating-point bloat.
 #[allow(dead_code)]
 pub fn accel_factor(x: i16, y: i16) -> i32 {
@@ -131,15 +131,15 @@ pub fn accel_factor(x: i16, y: i16) -> i32 {
     let ay = u32::from(y.unsigned_abs());
     let (major, minor) = if ax >= ay { (ax, ay) } else { (ay, ax) };
     let speed = major + (minor >> 1);
-    if speed <= 12 {
+    if speed <= 8 {
         // Fine aiming / precision plateau: exact 1.00x Vial base gain.
         ACCEL_DEN
-    } else if speed <= 32 {
+    } else if speed <= 21 {
         // Smooth transition: 1.00x (64/64) -> 1.3125x (84/64).
-        ACCEL_DEN + (speed - 12) as i32
-    } else if speed <= 64 {
+        ACCEL_DEN + (((speed - 8) * 20) / 13) as i32
+    } else if speed <= 43 {
         // Brisk flick ramp: 1.3125x (84/64) -> 2.125x (136/64).
-        84 + (((speed - 32) * 13) >> 3) as i32
+        84 + (((speed - 21) * 26) / 11) as i32
     } else {
         // Fast cross-monitor cap: 2.125x (136/64).
         ACCEL_MAX
@@ -381,7 +381,7 @@ mod tests {
     }
     #[test]
     fn velocity_curve_is_flat_for_fine_aiming_monotonic_and_capped() {
-        for &(x, y) in &[(0, 0), (1, 0), (-1, 1), (12, 0), (0, -12), (8, 8), (10, -5)] {
+        for &(x, y) in &[(0, 0), (1, 0), (-1, 1), (8, 0), (0, -8), (5, 6), (6, -4)] {
             assert_eq!(accel_factor(x, y), ACCEL_DEN, "fine aiming should stay 1.0x for ({x},{y})");
         }
         let mut prev = accel_factor(0, 0);
@@ -391,9 +391,10 @@ mod tests {
             assert!(factor <= ACCEL_MAX, "accel must not exceed cap at speed={speed}");
             prev = factor;
         }
-        assert_eq!(accel_factor(20, 0), 72);
-        assert_eq!(accel_factor(32, 0), 84);
-        assert_eq!(accel_factor(64, 0), ACCEL_MAX);
+        assert_eq!(accel_factor(14, 0), 73);
+        assert_eq!(accel_factor(21, 0), 84);
+        assert_eq!(accel_factor(32, 0), 110);
+        assert_eq!(accel_factor(43, 0), ACCEL_MAX);
         assert_eq!(accel_factor(127, 0), ACCEL_MAX);
         assert_eq!(accel_factor(i16::MIN, i16::MIN), ACCEL_MAX);
         for &(x, y) in &[(5, 18), (30, 12), (48, 48)] {

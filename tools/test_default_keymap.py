@@ -139,8 +139,36 @@ class DefaultKeymapTests(unittest.TestCase):
                 self.assertEqual(len(entries), 1)
                 self.assertEqual(entries[0], expected_aml)
                 self.assertEqual(cfg['behavior']['morse']['quick_tap_timeout'], '150ms')
+                self.assertEqual(cfg['behavior']['combo']['prior_idle_time'], '80ms')
                 self.assertGreaterEqual(cfg['event']['action']['subs'], 1)
                 self.assertGreaterEqual(cfg['event']['sleep_state']['subs'], 5)
+                hands = {(int(r), int(c)): hand for r, c, hand in
+                         re.findall(r'\((\d+),(\d+)(?:,([RL*]))?\)', cfg['layout']['map'])}
+                self.assertEqual(len(hands), 56)
+                for row in (4, 5, 6):
+                    for col in range(6):
+                        self.assertEqual(hands[(row, col)], 'L')
+                for col in range(6):
+                    self.assertEqual(hands[(7, col)], '*')
+                for row in (4, 5, 6, 7):
+                    self.assertEqual(hands[(row, 6)], '')
+                if path.parent.name == 'right' and path.name in (
+                        'keyboard-minew.toml', 'keyboard-minew-encoder.toml',
+                        'keyboard-raytac.toml', 'keyboard-raytac-encoder.toml'):
+                    for row in (0, 1, 2):
+                        for col in range(6):
+                            self.assertEqual(hands[(row, col)], 'R')
+                    for col in range(6):
+                        self.assertEqual(hands[(3, col)], '*')
+                    for row in (0, 1, 2, 3):
+                        self.assertEqual(hands[(row, 6)], '')
+                else:
+                    # Legacy A13 matrix: Y is at (3,4), encoder push at (0,5), covered thumb at (3,6).
+                    self.assertEqual(hands[(3, 4)], 'R')
+                    self.assertEqual(hands[(0, 3)], 'R')
+                    self.assertEqual(hands[(3, 6)], '*')
+                    self.assertEqual(hands[(0, 5)], '')
+                    self.assertEqual(hands[(0, 6)], '')
 
     def test_bluetooth_uses_left_column_and_no_accidental_peer_reset(self):
         for index in (4, 5):
@@ -170,7 +198,7 @@ class DefaultKeymapTests(unittest.TestCase):
 
     def test_firmware_and_importable_preset_agree_on_every_cell(self):
         positions = [(int(row), int(col)) for row, col in
-                     re.findall(r'\((\d+),(\d+)\)', self.config['layout']['map'])]
+                     re.findall(r'\((\d+),(\d+)(?:,[RL*])?\)', self.config['layout']['map'])]
         self.assertEqual(len(positions), 56)
         self.assertEqual(set(positions), {(row, col) for row in range(8) for col in range(7)})
         self.assertEqual(self.config['keymap']['layers'], 10)
@@ -205,6 +233,7 @@ class DefaultKeymapTests(unittest.TestCase):
         for section in ('layout', 'keymap'):
             self.assertEqual(fixture[section], production[section])
         self.assertEqual(fixture['behavior']['morse'], production['behavior']['morse'])
+        self.assertEqual(fixture['behavior']['combo'], production['behavior']['combo'])
 
     def test_update_does_not_request_storage_or_unrelated_preset_reset(self):
         storage = self.config['storage']

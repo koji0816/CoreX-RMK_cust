@@ -1,5 +1,6 @@
 use embassy_time::{Duration, Instant};
 use rmk_types::action::{Action, KeyAction};
+use rmk_types::keycode::{HidKeyCode, KeyCode};
 use rmk_types::morse::{HOLD, MorseMode, MorsePattern, TAP};
 
 use crate::event::KeyboardEvent;
@@ -47,6 +48,8 @@ impl<'a> Keyboard<'a> {
             _ => unreachable!(),
         };
 
+        self.sync_pending_pointing_hold();
+
         // If there's still an unresolved morse key in the held buffer, don't fire normal keys.
         if self.has_unresolved_morse_key() {
             return;
@@ -86,6 +89,7 @@ impl<'a> Keyboard<'a> {
                                     k.state = KeyState::ProcessedButReleaseNotReportedYet(tap_action);
                                     k.press_time = event_time;
                                     k.timeout_time = timeout_time;
+                                    self.sync_pending_pointing_hold();
                                     self.process_key_action_normal(tap_action, event).await;
                                     return;
                                 }
@@ -254,6 +258,7 @@ impl<'a> Keyboard<'a> {
                 };
             }
         }
+        self.sync_pending_pointing_hold();
     }
 
     pub(crate) async fn fire_held_non_morse_keys(&mut self) {
@@ -302,13 +307,24 @@ impl<'a> Keyboard<'a> {
 
     pub fn quick_tap_window(keymap: &KeyMap, key_action: &KeyAction) -> Option<Duration> {
         let per_key = match key_action {
-            KeyAction::TapHold(_, _, idx) => keymap.morse_profile(*idx).quick_tap_timeout_ms(),
+            KeyAction::TapHold(_, _, idx) => keymap.explicit_morse_profile(*idx).and_then(|p| p.quick_tap_timeout_ms()),
             KeyAction::Morse(idx) => keymap
                 .get_morse(*idx as usize)
                 .and_then(|m| m.profile.quick_tap_timeout_ms()),
             _ => None,
         };
-        let timeout = per_key.or_else(|| keymap.morse_default_profile().quick_tap_timeout_ms());
+        let timeout = per_key.or_else(|| {
+            if matches!(
+                Self::action_from_pattern(keymap, key_action, TAP),
+                Action::Key(KeyCode::Hid(
+                    HidKeyCode::Language1 | HidKeyCode::Language2 | HidKeyCode::Escape
+                ))
+            ) {
+                None
+            } else {
+                keymap.morse_default_profile().quick_tap_timeout_ms()
+            }
+        });
         timeout.filter(|&t| t > 0).map(|t| Duration::from_millis(t as u64))
     }
 

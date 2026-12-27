@@ -1,7 +1,6 @@
 use core::fmt::Debug;
 
-use embassy_futures::{yield_now, select::{select, Either}};
-#[cfg(feature = "_ble")]
+use embassy_futures::{yield_now, select::{Either3, select3}};
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_deadline};
 use heapless::Vec;
@@ -53,6 +52,24 @@ pub(crate) static LAST_KEY_TIMESTAMP: Signal<crate::RawMutex, u32> = Signal::new
 /// Led states for the keyboard hid report (its value is received by by the light service in a hid report)
 /// LedIndicator type would be nicer, but that does not have const expr constructor
 pub(crate) static LOCK_LED_STATES: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0u8);
+
+/// True whenever any buffered `KeyState::Pressed(_)` Morse key has a hold action of
+/// Layer 3 (Scroll), Layer 7 (Sniper), or Layer 8 (Caret).
+static PENDING_POINTING_HOLD: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Wake signal fired by pointing input when motion crosses the hold threshold while
+/// `PENDING_POINTING_HOLD` is set, resolving `LT(3|7|8)` immediately as Hold.
+static POINTING_HOLD_WAKE: Signal<crate::RawMutex, ()> = Signal::new();
+
+/// Whether any buffered Morse key currently pressed has a pointing-layer hold action (`LT(3|7|8)`).
+pub fn has_pending_pointing_hold() -> bool {
+    PENDING_POINTING_HOLD.load(core::sync::atomic::Ordering::Acquire)
+}
+
+/// Signal the keyboard loop to immediately resolve any buffered `LT(3|7|8)` Morse key as Hold.
+pub fn signal_pointing_hold_wake() {
+    POINTING_HOLD_WAKE.signal(());
+}
 
 // Only the physical recovery processor sets this reservation. The keyboard
 // consumes it on raw key-up, so subscriber scheduling cannot clear it early.
@@ -150,6 +167,12 @@ impl CapsWordState {
     ///
     /// Note that this function does not check the CapsWord key itself.
     fn check(&mut self, key: HidKeyCode) {
+        if key.is_modifier() {
+            if let CapsWordState::Activated { shift_current, .. } = self {
+                *shift_current = false;
+            }
+            return;
+        }
         if let CapsWordState::Activated { timer, shift_current } = self {
             if key.is_caps_word_continue_key() && timer.elapsed() < Self::TIMEOUT {
                 *timer = Instant::now();
@@ -169,7 +192,11 @@ impl Runnable for Keyboard<'_> {
             // Wait for the next event, but wake up at the earliest pending deadline.
             // `with_deadline` polls the subscriber first, so a queued event is handled first.
             let deadline = self.next_deadline();
-            let next = select(self.keyboard_event_subscriber.next_message_pure(), gesture::SHORTCUTS.receive());
+            let next = select3(
+                self.keyboard_event_subscriber.next_message_pure(),
+                gesture::SHORTCUTS.receive(),
+                POINTING_HOLD_WAKE.wait(),
+            );
             let event = match deadline {
                 Some(deadline) => with_deadline(deadline, next)
                     .await
@@ -177,8 +204,9 @@ impl Runnable for Keyboard<'_> {
                 None => Some(next.await),
             };
             match event {
-                Some(Either::First(event)) => self.process_inner(event).await,
-                Some(Either::Second(shortcut)) => self.process_gesture_shortcut(shortcut).await,
+                Some(Either3::First(event)) => self.process_inner(event).await,
+                Some(Either3::Second(shortcut)) => self.process_gesture_shortcut(shortcut).await,
+                Some(Either3::Third(())) => self.resolve_pending_pointing_hold().await,
                 None => self.fire_expired().await,
             }
         }
@@ -210,9 +238,9 @@ pub struct Keyboard<'a> {
     /// It's used in tap-hold prior-idle-time check.
     last_press_time: Instant,
 
-    /// stores the last KeyCode executed, to be repeated if the repeat key os pressed
-    /// Used in repeat-key
-    last_key_code: HidKeyCode,
+    /// Stores the last non-modifier, non-mouse key and its captured modifiers,
+    /// to be repeated if the repeat key (`SpecialKey::Repeat` / `HidKeyCode::Again`) is pressed.
+    last_key: (HidKeyCode, ModifierCombination),
 
     /// Oneshot Layer state
     osl_state: OneShotState<u8>,
@@ -304,7 +332,7 @@ impl<'a> Keyboard<'a> {
             mouse: MouseState::new(),
             media_report: MediaKeyboardReport { usage_id: 0 },
             system_control_report: SystemControlReport { usage_id: 0 },
-            last_key_code: HidKeyCode::No,
+            last_key: (HidKeyCode::No, ModifierCombination::new()),
             combo_on: true,
             #[cfg(feature = "steno")]
             steno: crate::keyboard::steno::StenoChord::new(),
@@ -322,6 +350,46 @@ impl<'a> Keyboard<'a> {
         }
 
         send_hid_report(report).await;
+    }
+
+    fn is_pending_pointing_hold_key(&self, key: &HeldKey) -> bool {
+        if !key.action.is_morse() {
+            return false;
+        }
+        let KeyState::Pressed(pattern) = key.state else {
+            return false;
+        };
+        let hold_pattern = pattern.followed_by_hold();
+        matches!(
+            Self::try_predict_final_action(self.keymap, &key.action, hold_pattern),
+            Some(Action::LayerOn(3 | 7 | 8))
+        )
+    }
+
+    pub(crate) fn sync_pending_pointing_hold(&self) {
+        let pending = self
+            .held_buffer
+            .keys
+            .iter()
+            .any(|k| self.is_pending_pointing_hold_key(k));
+        PENDING_POINTING_HOLD.store(pending, core::sync::atomic::Ordering::Release);
+        if !pending {
+            POINTING_HOLD_WAKE.reset();
+        }
+    }
+
+    async fn resolve_pending_pointing_hold(&mut self) {
+        while let Some(key) = self
+            .held_buffer
+            .keys
+            .iter()
+            .copied()
+            .find(|k| self.is_pending_pointing_hold_key(k))
+        {
+            debug!("Pointing-triggered instant hold resolution: {:?}", key.event);
+            self.handle_morse_timeout(&key).await;
+        }
+        self.sync_pending_pointing_hold();
     }
 
     /// A copy of the buffered key that times out first: a combo key waiting for
@@ -532,6 +600,7 @@ impl<'a> Keyboard<'a> {
                 };
                 if !key_action.is_morse() || !Self::is_flow_tap_enabled(self.keymap, key_action) {
                     self.process_key_action_inner(key_action, event, event_time).await;
+                    self.sync_pending_pointing_hold();
                     return;
                 }
 
@@ -553,6 +622,7 @@ impl<'a> Keyboard<'a> {
                 ));
             }
         }
+        self.sync_pending_pointing_hold();
     }
 
     /// Fire held keys according to their decisions.
@@ -746,7 +816,16 @@ impl<'a> Keyboard<'a> {
                 _ => (),
             }
         }
+        self.sync_pending_pointing_hold();
         (keyboard_state_updated, decision_for_current_key)
+    }
+
+    fn is_flow_tap_exempt_pos(&self, pos: KeyboardEventPos) -> bool {
+        matches!(
+            pos,
+            KeyboardEventPos::Key(pos)
+                if self.keymap.hand_at(pos.row as usize, pos.col as usize) == crate::config::Hand::Bilateral
+        )
     }
 
     /// Make decisions for current key and each held key.
@@ -765,8 +844,11 @@ impl<'a> Keyboard<'a> {
         let mut decisions: Vec<(_, HeldKeyDecision), HOLD_BUFFER_SIZE> = Vec::new();
 
         // When pressing a morse key, check flow tap first.
+        // Bilateral (`*`) thumb/modifier keys are exempt from Flow Tap so enabling
+        // PriorIdleTime in Vial protects alpha tap-holds without blocking fast thumb chords.
         if event.pressed
             && key_action.is_morse()
+            && !self.is_flow_tap_exempt_pos(event.pos)
             && Self::is_flow_tap_enabled(self.keymap, key_action)
             && self.last_press_time.elapsed() < self.keymap.morse_prior_idle_time()
         {
@@ -818,6 +900,7 @@ impl<'a> Keyboard<'a> {
 
                         if decision_for_current_key == KeyBehaviorDecision::FlowTap
                             && matches!(held_key.state, KeyState::Pressed(_))
+                            && !self.is_flow_tap_exempt_pos(held_key.event.pos)
                             && Self::is_flow_tap_enabled(self.keymap, &held_key.action)
                         {
                             debug!("Flow tap triggered, resolve buffered morse key as tapping");
@@ -1533,9 +1616,9 @@ impl<'a> Keyboard<'a> {
                     .await;
             }
             SpecialKey::Repeat => {
-                debug!("Repeat last key code: {:?} , {:?}", self.last_key_code, event);
-                let key = self.last_key_code;
-                self.process_action_key(key, ModifierCombination::new(), event).await;
+                let (key, mods) = self.last_key;
+                debug!("Repeat last key: ({:?}, {:?}), {:?}", key, mods, event);
+                self.process_action_key_inner(key, mods, event, false).await;
             }
             _ => warn!("SpecialKey variant not supported: {:?}", key),
         };
@@ -1559,6 +1642,24 @@ impl<'a> Keyboard<'a> {
             KeyboardAction::ComboToggle => {
                 if event.pressed {
                     self.combo_on = !self.combo_on;
+                }
+            }
+            KeyboardAction::OsModeToggle => {
+                if event.pressed {
+                    let mode = os_mode::toggle_current_slot();
+                    info!("OS mode toggled for active slot: {:?}", mode);
+                }
+            }
+            KeyboardAction::OsModeMac => {
+                if event.pressed {
+                    os_mode::set_current_slot_mac();
+                    info!("OS mode forced to Mac for active slot");
+                }
+            }
+            KeyboardAction::OsModeWin => {
+                if event.pressed {
+                    os_mode::set_current_slot_win();
+                    info!("OS mode forced to Windows for active slot");
                 }
             }
             KeyboardAction::Bootloader => {
@@ -1592,12 +1693,25 @@ impl<'a> Keyboard<'a> {
     // Process action key
     /// Universal HID keyboard-key pipeline: `Again` resolution, last-key/caps-word
     /// bookkeeping, dispatch (a `HidKeyCode` may alias to consumer/system/mouse), and one-shot post.
-    async fn process_action_key(&mut self, mut key: HidKeyCode, mods: ModifierCombination, event: KeyboardEvent) {
+    async fn process_action_key(&mut self, key: HidKeyCode, mods: ModifierCombination, event: KeyboardEvent) {
+        self.process_action_key_inner(key, mods, event, true).await;
+    }
+
+    async fn process_action_key_inner(
+        &mut self,
+        mut key: HidKeyCode,
+        mut mods: ModifierCombination,
+        event: KeyboardEvent,
+        mut record_last_key: bool,
+    ) {
         // Process `Again` key first.
         // Not all platform support `Again` key, so we manually repeat it for users.
         if key == HidKeyCode::Again {
-            debug!("Repeat(Again) last key code: {:?} , {:?}", self.last_key_code, event);
-            key = self.last_key_code;
+            let (last_key, last_mods) = self.last_key;
+            debug!("Repeat(Again) last key: ({:?}, {:?}), {:?}", last_key, last_mods, event);
+            key = last_key;
+            mods |= last_mods;
+            record_last_key = false;
         }
 
         // Pre-check
@@ -1608,28 +1722,52 @@ impl<'a> Keyboard<'a> {
                 self.last_press_time = Instant::now();
             }
 
-            // Update last key code
-            if key != HidKeyCode::Again && self.last_key_code != key {
-                debug!(
-                    "Last key code changed from {:?} to {:?}(pressed: {:?})",
-                    self.last_key_code, key, event.pressed
-                );
-                self.last_key_code = key;
+            // Update last key (ignore modifiers, mouse keys, No, Again, and Repeat invocations)
+            if record_last_key
+                && !key.is_modifier()
+                && !key.is_mouse_key()
+                && key != HidKeyCode::No
+                && key != HidKeyCode::Again
+            {
+                let shift_mask = ModifierCombination::LSHIFT | ModifierCombination::RSHIFT;
+                let captured_mods = mods | (self.resolve_explicit_modifiers(true) & shift_mask);
+                if self.last_key != (key, captured_mods) {
+                    debug!(
+                        "Last key changed from {:?} to {:?}(pressed: {:?})",
+                        self.last_key,
+                        (key, captured_mods),
+                        event.pressed
+                    );
+                    self.last_key = (key, captured_mods);
+                }
             }
 
             // Check Caps Word
             self.caps_word.check(key);
         }
 
+        // In Mac mode, WwwBack/WwwForward translate to keyboard shortcuts (Cmd+[/Cmd+])
+        // instead of Consumer AcBack/AcForward. On release, also route through keyboard
+        // unregister if this position was registered as a keyboard key (handles mid-hold OS switch).
+        let www_translated_to_keyboard = matches!(key, HidKeyCode::WwwBack | HidKeyCode::WwwForward)
+            && (os_mode::translate_hid(key, mods).0.is_keyboard_key()
+                || (!event.pressed
+                    && self
+                        .registered
+                        .iter()
+                        .any(|k| k.pos == event.pos && k.keycode != HidKeyCode::No)));
+
         // `WM` modifiers on a consumer, system or mouse key can't ride in that key's
         // report, so they are a modifier action at this position, held around the key.
-        let is_basic_keyboard_key = key.is_keyboard_key();
+        let is_basic_keyboard_key = www_translated_to_keyboard || key.is_keyboard_key();
         let hold_mods = !is_basic_keyboard_key && mods.into_bits() != 0;
         if hold_mods && event.pressed {
             self.register_key(HidKeyCode::No, mods, event);
             self.send_keyboard_report_with_resolved_modifiers(true).await;
         }
-        if let Some(consumer) = key.process_as_consumer() {
+        if www_translated_to_keyboard {
+            self.process_hid_keycode(key, mods, event).await;
+        } else if let Some(consumer) = key.process_as_consumer() {
             self.process_action_consumer_control(consumer, event).await;
         } else if let Some(system_control) = key.process_as_system_control() {
             self.process_action_system_control(system_control, event).await;
@@ -1684,7 +1822,12 @@ impl<'a> Keyboard<'a> {
     async fn process_action_mouse(&mut self, key: HidKeyCode, event: KeyboardEvent) {
         let action = {
             let config = self.keymap.mouse_key_config();
-            self.mouse.process(key, event.pressed, &config)
+            self.mouse.process_for_pos(
+                key,
+                event.pressed,
+                matches!(event.pos, KeyboardEventPos::RotaryEncoder(_)),
+                &config,
+            )
         };
 
         // Sync button state to keymap for conditional layer / fork consumers
@@ -1896,30 +2039,37 @@ impl<'a> Keyboard<'a> {
         if !gesture::is_current(shortcut) { return; }
         #[cfg(feature = "passkey_entry")]
         if self.passkey_entry_state.is_active() { return; }
-        #[cfg(feature = "corex_p8")]
-        if shortcut.trackpad {
-            let mask=match shortcut.key {HidKeyCode::MouseBtn1=>1,HidKeyCode::MouseBtn2=>2,_=>0};
-            if mask!=0 {
-                let held=self.mouse.report.buttons;
-                // Never release a physical button held by the user.
-                if held&mask!=0 {return;}
-                let pressed=crate::hid::MouseReport {buttons:held|mask,..Default::default()};
-                self.keymap.set_mouse_buttons(held|mask);
-                if crate::channel::send_hid_report_if(shortcut.target, Report::MouseReport(pressed), || gesture::is_current(shortcut)).await {
-                    Timer::after_millis(10).await;
-                    self.keymap.set_mouse_buttons(held);
-                    crate::channel::send_hid_report_to(shortcut.target, Report::MouseReport(crate::hid::MouseReport {buttons:held,..Default::default()})).await;
-                } else {self.keymap.set_mouse_buttons(held);}
-                return;
+        let mask = match shortcut.key {
+            HidKeyCode::MouseBtn1 => 1 << 0,
+            HidKeyCode::MouseBtn2 => 1 << 1,
+            HidKeyCode::MouseBtn3 => 1 << 2,
+            HidKeyCode::MouseBtn4 => 1 << 3,
+            HidKeyCode::MouseBtn5 => 1 << 4,
+            _ => 0,
+        };
+        if mask != 0 {
+            let held = self.mouse.report.buttons;
+            // Never release a physical button held by the user.
+            if held & mask != 0 { return; }
+            let pressed = crate::hid::MouseReport { buttons: held | mask, ..Default::default() };
+            self.keymap.set_mouse_buttons(held | mask);
+            if crate::channel::send_hid_report_if(shortcut.target, Report::MouseReport(pressed), || gesture::is_current(shortcut)).await {
+                Timer::after_millis(10).await;
+                self.keymap.set_mouse_buttons(held);
+                crate::channel::send_hid_report_to(shortcut.target, Report::MouseReport(crate::hid::MouseReport { buttons: held, ..Default::default() })).await;
+            } else {
+                self.keymap.set_mouse_buttons(held);
             }
-            if let Some(consumer) = shortcut.key.process_as_consumer() {
-                let pressed = MediaKeyboardReport { usage_id: consumer.into() };
-                if crate::channel::send_hid_report_if(shortcut.target, Report::MediaKeyboardReport(pressed), || gesture::is_current(shortcut)).await {
-                    Timer::after_millis(10).await;
-                    crate::channel::send_hid_report_to(shortcut.target, Report::MediaKeyboardReport(MediaKeyboardReport { usage_id: 0 })).await;
-                }
-                return;
+            return;
+        }
+        let (tx_key, _) = os_mode::translate_hid(shortcut.key, shortcut.modifiers);
+        if let Some(consumer) = tx_key.process_as_consumer() {
+            let pressed = MediaKeyboardReport { usage_id: consumer.into() };
+            if crate::channel::send_hid_report_if(shortcut.target, Report::MediaKeyboardReport(pressed), || gesture::is_current(shortcut)).await {
+                Timer::after_millis(10).await;
+                crate::channel::send_hid_report_to(shortcut.target, Report::MediaKeyboardReport(MediaKeyboardReport { usage_id: 0 })).await;
             }
+            return;
         }
         let modifiers = self.resolve_modifiers(false);
         let mut held = KeyboardReport {
@@ -2115,6 +2265,7 @@ pub enum HeldKeyDecision {
 #[cfg(test)]
 mod test {
 
+    use embassy_futures::select::{Either, select};
     use embassy_time::Duration;
     use rmk_types::action::KeyAction;
     use rmk_types::fork::Fork;
@@ -3092,6 +3243,431 @@ mod test {
             assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::Z);
             keyboard.unregister_key(HidKeyCode::Y, ModifierCombination::LCTRL, macro_release);
             assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::No);
+
+            os_mode::reset_config();
+            crate::test_support::reset_connection_status();
+        });
+    }
+
+    #[test]
+    fn pointing_hold_wake_resolves_lt_3_7_8_immediately_without_typing_tap() {
+        block_on(async {
+            let mut cfg = BehaviorConfig::default();
+            cfg.morse.default_profile =
+                MorseProfile::new(None, Some(MorseMode::PermissiveHold), Some(200), Some(200));
+            let behavior_config: &'static mut BehaviorConfig = Box::leak(Box::new(cfg));
+            let per_key_config: &'static PositionalConfig<1, 4> = Box::leak(Box::new(PositionalConfig::default()));
+            let mut layers = [[[KeyAction::No; 4]; 1]; 9];
+            layers[0][0][0] = KeyAction::TapHold(
+                Action::Key(KeyCode::Hid(HidKeyCode::I)),
+                Action::LayerOn(3),
+                u8::MAX,
+            );
+            layers[0][0][1] = KeyAction::TapHold(
+                Action::Key(KeyCode::Hid(HidKeyCode::O)),
+                Action::LayerOn(7),
+                u8::MAX,
+            );
+            layers[0][0][2] = KeyAction::TapHold(
+                Action::Key(KeyCode::Hid(HidKeyCode::P)),
+                Action::LayerOn(8),
+                u8::MAX,
+            );
+            layers[0][0][3] = KeyAction::TapHold(
+                Action::Key(KeyCode::Hid(HidKeyCode::Enter)),
+                Action::LayerOn(1),
+                u8::MAX,
+            );
+            let data = Box::leak(Box::new(crate::keymap::KeymapData::new(layers)));
+            let keymap = KeyMap::new(data, behavior_config, per_key_config).await;
+            let keymap_ref = Box::leak(Box::new(keymap));
+            let mut keyboard = Keyboard::new(keymap_ref);
+
+            // Non-pointing LT(1, Enter) must NOT arm PENDING_POINTING_HOLD
+            keyboard.process_inner(KeyboardEvent::key(0, 3, true)).await;
+            assert!(!has_pending_pointing_hold());
+            keyboard.process_inner(KeyboardEvent::key(0, 3, false)).await;
+            assert!(!has_pending_pointing_hold());
+
+            // Pressing LT(3, I) arms PENDING_POINTING_HOLD; signaling wake inside run()
+            // activates Layer 3 immediately (< 200ms hold_timeout) and clears the flag.
+            let result = select(keyboard.run(), async {
+                publish_event_async(KeyboardEvent::key(0, 0, true)).await;
+                Timer::after_millis(5).await;
+                assert!(has_pending_pointing_hold());
+                assert_eq!(keymap_ref.get_activated_layer(), 0);
+
+                signal_pointing_hold_wake();
+                Timer::after_millis(5).await;
+                assert!(!has_pending_pointing_hold());
+                assert_eq!(keymap_ref.get_activated_layer(), 3);
+
+                publish_event_async(KeyboardEvent::key(0, 0, false)).await;
+                Timer::after_millis(5).await;
+                assert_eq!(keymap_ref.get_activated_layer(), 0);
+                assert!(!has_pending_pointing_hold());
+            })
+            .await;
+            assert!(matches!(result, Either::Second(())));
+
+            // Verify LT(7, O) and LT(8, P) also arm and immediately activate layers 7 & 8 without typing tap
+            for (col, expected_layer) in [(1u8, 7u8), (2u8, 8u8)] {
+                keyboard.process_inner(KeyboardEvent::key(0, col, true)).await;
+                assert!(has_pending_pointing_hold());
+                assert_eq!(keymap_ref.get_activated_layer(), 0);
+                keyboard.resolve_pending_pointing_hold().await;
+                assert!(!has_pending_pointing_hold());
+                assert_eq!(keymap_ref.get_activated_layer(), expected_layer);
+                assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::No);
+                keyboard.process_inner(KeyboardEvent::key(0, col, false)).await;
+                assert_eq!(keymap_ref.get_activated_layer(), 0);
+                assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::No);
+            }
+        });
+    }
+
+    #[cfg(all(feature = "_ble", not(feature = "_no_usb")))]
+    #[test]
+    fn gesture_shortcut_emits_mouse_click_and_consumer_media_in_all_builds() {
+        let mut keyboard = gesture_keyboard(true);
+        block_on(async {
+            let target = crate::channel::OutputTarget::capture().unwrap();
+            let generation = {
+                keyboard.process_key_action_normal(Action::User(28), KeyboardEvent::key(0, 0, true)).await;
+                assert!(gesture::consume_motion(keyboard.keymap, 0, -80));
+                gesture::SHORTCUTS.try_receive().unwrap().generation
+            };
+
+            // MouseBtn3 (bit 4) click tap via gesture shortcut
+            crate::channel::USB_REPORT_CHANNEL.clear();
+            let mb3 = gesture::Shortcut {
+                key: HidKeyCode::MouseBtn3,
+                modifiers: ModifierCombination::new(),
+                target,
+                generation,
+                queued: Instant::now(),
+                #[cfg(feature = "corex_p8")]
+                trackpad: false,
+            };
+            keyboard.process_gesture_shortcut(mb3).await;
+            let Report::MouseReport(press) = crate::channel::USB_REPORT_CHANNEL.try_receive().unwrap() else {
+                panic!("expected MouseReport press");
+            };
+            let Report::MouseReport(release) = crate::channel::USB_REPORT_CHANNEL.try_receive().unwrap() else {
+                panic!("expected MouseReport release");
+            };
+            assert_eq!(press.buttons, 1 << 2);
+            assert_eq!(release.buttons, 0);
+
+            // Consumer Media (AudioVolUp) tap via gesture shortcut
+            let vol = gesture::Shortcut {
+                key: HidKeyCode::AudioVolUp,
+                modifiers: ModifierCombination::new(),
+                target,
+                generation,
+                queued: Instant::now(),
+                #[cfg(feature = "corex_p8")]
+                trackpad: false,
+            };
+            keyboard.process_gesture_shortcut(vol).await;
+            let Report::MediaKeyboardReport(press) = crate::channel::USB_REPORT_CHANNEL.try_receive().unwrap() else {
+                panic!("expected MediaKeyboardReport press");
+            };
+            let Report::MediaKeyboardReport(release) = crate::channel::USB_REPORT_CHANNEL.try_receive().unwrap() else {
+                panic!("expected MediaKeyboardReport release");
+            };
+            assert_eq!({ press.usage_id }, u16::from(ConsumerKey::VolumeIncrement));
+            assert_eq!({ release.usage_id }, 0);
+        });
+    }
+
+    #[test]
+    fn quick_tap_window_exempts_ime_and_escape_from_global_default_only() {
+        let mut cfg = BehaviorConfig::default();
+        cfg.morse.default_profile = MorseProfile::const_default().with_quick_tap_timeout_ms(Some(150));
+        // Per-key profile 0 explicitly sets quick_tap_timeout_ms = 120
+        let _ = cfg
+            .morse
+            .profiles
+            .push(MorseProfile::const_default().with_quick_tap_timeout_ms(Some(120)));
+        let keyboard = create_test_keyboard_with_config(cfg);
+
+        for exempt_key in [HidKeyCode::Language1, HidKeyCode::Language2, HidKeyCode::Escape] {
+            let global_th = KeyAction::TapHold(
+                Action::Key(KeyCode::Hid(exempt_key)),
+                Action::Modifier(ModifierCombination::LSHIFT),
+                u8::MAX,
+            );
+            assert_eq!(
+                Keyboard::quick_tap_window(keyboard.keymap, &global_th),
+                None,
+                "{:?} should be exempt from global quick_tap_timeout",
+                exempt_key
+            );
+
+            // Explicit per-key profile override still applies
+            let per_key_th = KeyAction::TapHold(
+                Action::Key(KeyCode::Hid(exempt_key)),
+                Action::Modifier(ModifierCombination::LSHIFT),
+                0,
+            );
+            assert_eq!(
+                Keyboard::quick_tap_window(keyboard.keymap, &per_key_th),
+                Some(Duration::from_millis(120))
+            );
+        }
+
+        // Repeatable keys like Space and Enter still inherit global quick_tap_timeout
+        for repeatable in [HidKeyCode::Space, HidKeyCode::Enter, HidKeyCode::F13] {
+            let th = KeyAction::TapHold(
+                Action::Key(KeyCode::Hid(repeatable)),
+                Action::LayerOn(4),
+                u8::MAX,
+            );
+            assert_eq!(
+                Keyboard::quick_tap_window(keyboard.keymap, &th),
+                Some(Duration::from_millis(150))
+            );
+        }
+    }
+
+    #[test]
+    fn flow_tap_exempts_bilateral_thumb_but_applies_to_alpha_hands() {
+        let main = async {
+            let mut cfg = BehaviorConfig::default();
+            cfg.morse.enable_flow_tap = true;
+            cfg.morse.prior_idle_time = Duration::from_millis(150);
+            cfg.morse.default_profile =
+                MorseProfile::new(None, Some(MorseMode::PermissiveHold), Some(200), Some(200));
+
+            let mut hand = [[crate::config::Hand::Unknown; 14]; 5];
+            hand[2][1] = crate::config::Hand::Left;
+            hand[4][5] = crate::config::Hand::Bilateral;
+
+            let behavior_config: &'static mut BehaviorConfig = Box::leak(Box::new(cfg));
+            let per_key_config: &'static PositionalConfig<5, 14> = Box::leak(Box::new(PositionalConfig::new(hand)));
+            let data = Box::leak(Box::new(crate::keymap::KeymapData::new(get_keymap())));
+            let keymap = KeyMap::new(data, behavior_config, per_key_config).await;
+            let keymap_ref = Box::leak(Box::new(keymap));
+            let mut keyboard = Keyboard::new(keymap_ref);
+
+            // Alpha tap-hold at (2,1) (Hand::Left): MT(A, LShift)
+            keyboard.keymap.set_action_at(
+                KeyboardEventPos::Key(KeyPos { row: 2, col: 1 }),
+                0,
+                KeyAction::TapHold(
+                    Action::Key(KeyCode::Hid(HidKeyCode::A)),
+                    Action::Modifier(ModifierCombination::LSHIFT),
+                    u8::MAX,
+                ),
+            );
+            // Thumb tap-hold at (4,5) (Hand::Bilateral): MT(Space, LGui)
+            keyboard.keymap.set_action_at(
+                KeyboardEventPos::Key(KeyPos { row: 4, col: 5 }),
+                0,
+                KeyAction::TapHold(
+                    Action::Key(KeyCode::Hid(HidKeyCode::Space)),
+                    Action::Modifier(ModifierCombination::LGUI),
+                    u8::MAX,
+                ),
+            );
+
+            // Type a normal key 'Q' at (1,1) to start a typing streak
+            keyboard.process_inner(KeyboardEvent::key(1, 1, true)).await;
+            keyboard.process_inner(KeyboardEvent::key(1, 1, false)).await;
+
+            // Within 50ms (< 150ms prior_idle_time), pressing Left alpha tap-hold triggers Flow Tap -> 'A' immediately
+            embassy_time::MockDriver::get().advance(Duration::from_millis(50));
+            keyboard.process_inner(KeyboardEvent::key(2, 1, true)).await;
+            assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::A);
+            keyboard.process_inner(KeyboardEvent::key(2, 1, false)).await;
+            assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::No);
+
+            // Within 50ms (< 150ms prior_idle_time), pressing Bilateral thumb tap-hold must NOT Flow Tap;
+            // holding past timeout resolves as LGui!
+            embassy_time::MockDriver::get().advance(Duration::from_millis(50));
+            keyboard.process_inner(KeyboardEvent::key(4, 5, true)).await;
+            assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::No);
+            force_timeout_first_hold(&mut keyboard).await;
+            assert_eq!(keyboard.held_modifiers(), ModifierCombination::LGUI);
+            keyboard.process_inner(KeyboardEvent::key(4, 5, false)).await;
+            assert_eq!(keyboard.held_modifiers(), ModifierCombination::new());
+        };
+        block_on(main);
+    }
+
+    #[test]
+    fn repeat_preserves_modifiers_and_ignores_modifier_and_mouse_keys() {
+        let main = async {
+            let mut keyboard = create_test_keyboard();
+            // (0, 0) = SpecialKey::Repeat, (0, 1) = WM(Semicolon, LShift), (0, 2) = MouseBtn1
+            keyboard.keymap.set_action_at(
+                KeyboardEventPos::Key(KeyPos { row: 0, col: 0 }),
+                0,
+                KeyAction::Single(Action::Special(SpecialKey::Repeat)),
+            );
+            keyboard.keymap.set_action_at(
+                KeyboardEventPos::Key(KeyPos { row: 0, col: 1 }),
+                0,
+                KeyAction::Single(Action::KeyWithModifier(
+                    HidKeyCode::Semicolon,
+                    ModifierCombination::LSHIFT,
+                )),
+            );
+            keyboard.keymap.set_action_at(
+                KeyboardEventPos::Key(KeyPos { row: 0, col: 2 }),
+                0,
+                KeyAction::Single(Action::Key(KeyCode::Hid(HidKeyCode::MouseBtn1))),
+            );
+
+            // Press & release WM(Semicolon, LShift) (':')
+            keyboard.process_inner(KeyboardEvent::key(0, 1, true)).await;
+            keyboard.process_inner(KeyboardEvent::key(0, 1, false)).await;
+
+            // Tap bare LShift (3,0) and MouseBtn1 (0,2) — neither must clobber last_key
+            keyboard.process_inner(KeyboardEvent::key(3, 0, true)).await;
+            keyboard.process_inner(KeyboardEvent::key(3, 0, false)).await;
+            keyboard.process_inner(KeyboardEvent::key(0, 2, true)).await;
+            keyboard.process_inner(KeyboardEvent::key(0, 2, false)).await;
+
+            // Repeat must replay Semicolon WITH LSHIFT
+            keyboard.process_inner(KeyboardEvent::key(0, 0, true)).await;
+            assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::Semicolon);
+            assert_eq!(keyboard.resolve_modifiers(true), ModifierCombination::LSHIFT);
+            keyboard.process_inner(KeyboardEvent::key(0, 0, false)).await;
+            assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::No);
+
+            // Hold physical LShift (3,0) + press Minus (0,11) ('_'), release both -> Repeat replays Minus + LSHIFT
+            keyboard.process_inner(KeyboardEvent::key(3, 0, true)).await;
+            keyboard.process_inner(KeyboardEvent::key(0, 11, true)).await;
+            keyboard.process_inner(KeyboardEvent::key(0, 11, false)).await;
+            keyboard.process_inner(KeyboardEvent::key(3, 0, false)).await;
+
+            keyboard.process_inner(KeyboardEvent::key(0, 0, true)).await;
+            assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::Minus);
+            assert_eq!(keyboard.resolve_modifiers(true), ModifierCombination::LSHIFT);
+            keyboard.process_inner(KeyboardEvent::key(0, 0, false)).await;
+        };
+        block_on(main);
+    }
+
+    #[test]
+    fn caps_word_survives_physical_modifier_keys_without_phantom_shift() {
+        let main = async {
+            let mut keyboard = create_test_keyboard();
+            keyboard.keymap.set_action_at(
+                KeyboardEventPos::Key(KeyPos { row: 0, col: 0 }),
+                0,
+                KeyAction::Single(Action::KeyboardControl(KeyboardAction::CapsWordToggle)),
+            );
+
+            // Toggle Caps Word ON
+            keyboard.process_inner(KeyboardEvent::key(0, 0, true)).await;
+            keyboard.process_inner(KeyboardEvent::key(0, 0, false)).await;
+            assert!(keyboard.caps_word.is_active());
+
+            // Press 'Q' -> shifted by Caps Word
+            keyboard.process_inner(KeyboardEvent::key(1, 1, true)).await;
+            assert_eq!(keyboard.resolve_modifiers(true), ModifierCombination::LSHIFT);
+            keyboard.process_inner(KeyboardEvent::key(1, 1, false)).await;
+
+            // Press physical LShift (3,0) -> must NOT deactivate Caps Word
+            keyboard.process_inner(KeyboardEvent::key(3, 0, true)).await;
+            assert!(keyboard.caps_word.is_active());
+            keyboard.process_inner(KeyboardEvent::key(3, 0, false)).await;
+
+            // Press physical LCtrl (4,0) -> must NOT deactivate Caps Word or inject phantom LShift
+            keyboard.process_inner(KeyboardEvent::key(4, 0, true)).await;
+            assert!(keyboard.caps_word.is_active());
+            assert_eq!(keyboard.resolve_modifiers(true), ModifierCombination::LCTRL);
+            keyboard.process_inner(KeyboardEvent::key(4, 0, false)).await;
+
+            // Next letter 'W' is still shifted by Caps Word
+            keyboard.process_inner(KeyboardEvent::key(1, 2, true)).await;
+            assert_eq!(keyboard.resolve_modifiers(true), ModifierCombination::LSHIFT);
+            keyboard.process_inner(KeyboardEvent::key(1, 2, false)).await;
+
+            // Space deactivates Caps Word as usual
+            keyboard.process_inner(KeyboardEvent::key(4, 5, true)).await;
+            assert!(!keyboard.caps_word.is_active());
+        };
+        block_on(main);
+    }
+
+    #[cfg(all(feature = "_ble", not(feature = "_no_usb")))]
+    #[test]
+    fn test_os_mode_www_back_forward_and_manual_override_actions() {
+        block_on(async {
+            let mut keyboard = create_test_keyboard();
+            crate::test_support::reset_connection_status();
+            crate::channel::USB_REPORT_CHANNEL.clear();
+            os_mode::reset_config();
+            os_mode::configure(os_mode::OsMode::Mac, 0);
+            crate::state::set_usb_state(rmk_types::connection::UsbState::Configured);
+
+            let back_pos = KeyboardEvent::key(0, 1, true);
+            let fwd_pos = KeyboardEvent::key(0, 2, true);
+            let togg_pos = KeyboardEvent::key(0, 3, true);
+            let mac_pos = KeyboardEvent::key(0, 4, true);
+            let win_pos = KeyboardEvent::key(0, 5, true);
+            keyboard.keymap.set_action_at(back_pos.pos, 0, crate::k!(WwwBack));
+            keyboard.keymap.set_action_at(fwd_pos.pos, 0, crate::k!(WwwForward));
+            keyboard.keymap.set_action_at(
+                togg_pos.pos,
+                0,
+                KeyAction::Single(Action::KeyboardControl(KeyboardAction::OsModeToggle)),
+            );
+            keyboard.keymap.set_action_at(
+                mac_pos.pos,
+                0,
+                KeyAction::Single(Action::KeyboardControl(KeyboardAction::OsModeMac)),
+            );
+            keyboard.keymap.set_action_at(
+                win_pos.pos,
+                0,
+                KeyAction::Single(Action::KeyboardControl(KeyboardAction::OsModeWin)),
+            );
+
+            // Mac mode: WwwBack -> Cmd+[, WwwForward -> Cmd+] (keyboard reports, not Consumer)
+            keyboard.process_inner(back_pos).await;
+            assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::LeftBracket);
+            assert_eq!(keyboard.resolve_modifiers(true), ModifierCombination::LGUI);
+            keyboard.process_inner(KeyboardEvent { pressed: false, ..back_pos }).await;
+            assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::No);
+
+            keyboard.process_inner(fwd_pos).await;
+            assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::RightBracket);
+            assert_eq!(keyboard.resolve_modifiers(true), ModifierCombination::LGUI);
+            keyboard.process_inner(KeyboardEvent { pressed: false, ..fwd_pos }).await;
+            assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::No);
+
+            // Press WwwBack in Mac mode, toggle to Windows mid-hold, then release -> no stuck key!
+            keyboard.process_inner(back_pos).await;
+            assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::LeftBracket);
+            keyboard.process_inner(togg_pos).await;
+            keyboard.process_inner(KeyboardEvent { pressed: false, ..togg_pos }).await;
+            assert_eq!(os_mode::current_os_mode(), os_mode::OsMode::Windows);
+            keyboard.process_inner(KeyboardEvent { pressed: false, ..back_pos }).await;
+            assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::No);
+
+            // In Windows mode: WwwBack sends Consumer report (not keyboard keycode)
+            crate::channel::USB_REPORT_CHANNEL.clear();
+            keyboard.process_inner(back_pos).await;
+            assert_eq!(keyboard.held_keycodes()[0], HidKeyCode::No);
+            let Report::MediaKeyboardReport(media) = crate::channel::USB_REPORT_CHANNEL.try_receive().unwrap() else {
+                panic!("expected consumer report in Windows mode");
+            };
+            assert_eq!({ media.usage_id }, u16::from(ConsumerKey::Back));
+            keyboard.process_inner(KeyboardEvent { pressed: false, ..back_pos }).await;
+
+            // OsModeMac / OsModeWin explicit override actions
+            keyboard.process_inner(mac_pos).await;
+            keyboard.process_inner(KeyboardEvent { pressed: false, ..mac_pos }).await;
+            assert_eq!(os_mode::current_os_mode(), os_mode::OsMode::Mac);
+
+            keyboard.process_inner(win_pos).await;
+            keyboard.process_inner(KeyboardEvent { pressed: false, ..win_pos }).await;
+            assert_eq!(os_mode::current_os_mode(), os_mode::OsMode::Windows);
 
             os_mode::reset_config();
             crate::test_support::reset_connection_status();

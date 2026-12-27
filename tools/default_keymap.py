@@ -148,7 +148,7 @@ def keymap_toml(preset, layout_map):
     for index, name in enumerate(NAMES):
         lines.extend(['[[keymap.layer]]', f'name = "{name}"', 'keys = """'])
         for row in layout_map.strip().splitlines():
-            cells = [(int(r), int(c)) for r, c in re.findall(r'\((\d+),(\d+)\)', row)]
+            cells = [(int(r), int(c)) for r, c in re.findall(r'\((\d+),(\d+)(?:,[RL*])?\)', row)]
             lines.append(' '.join(rmk_action(preset['layout'][index][r][c]) for r, c in cells))
         lines.append('"""')
         # TOML uses [CW,CCW], unlike the Vial .vil order.

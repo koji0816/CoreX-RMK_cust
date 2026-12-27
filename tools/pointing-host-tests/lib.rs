@@ -74,6 +74,7 @@ mod ports {
             keys[3][0][1] = KeyAction::Transparent;
             keys[0][0][2] = KeyAction::Single(Action::LayerOn(7));
             keys[0][0][3] = KeyAction::Single(Action::LayerOn(8));
+            keys[0][0][4] = rmk::lt!(3, I);
             keys[0][0][6] = KeyAction::Single(Action::User(8)); // cursor 1/5
             keys[0][3][6] = KeyAction::Single(Action::User(15)); // scroll 1/20
             keys[0][1][6] = KeyAction::Single(Action::User(27)); // AML off
@@ -272,12 +273,15 @@ mod ports {
             keyboard.process_inner(KeyboardEvent::key(0, 0, true)).await;
             assert_eq!(keymap.active_layer(), 3);
             USB_REPORT_CHANNEL.clear();
-            motion(&mut controller, 0, 0, 19).await;
+            // Feed <=10 counts/poll (1.0x scroll precision plateau) to verify exact remainders.
+            motion(&mut controller, 0, 0, 10).await;
+            motion(&mut controller, 0, 0, 9).await;
             motion(&mut controller, 1, 0, 1).await;
             no_report();
             motion(&mut controller, 0, 0, 1).await;
             assert_eq!(mouse(), (0, 0, -1, 0));
-            motion(&mut controller, 1, 0, 19).await;
+            motion(&mut controller, 1, 0, 10).await;
+            motion(&mut controller, 1, 0, 9).await;
             assert_eq!(mouse(), (0, 0, -1, 0));
             keyboard
                 .process_inner(KeyboardEvent::key(0, 0, false))
@@ -304,10 +308,12 @@ mod ports {
             for (user, wheel, pan) in [(28,-1,1),(29,-1,-1),(30,1,1),(31,1,-1)] {
                 setting(&keymap, 4, user).await;
                 for port in [0,1] {
-                    motion(&mut controller, port, 0, 20).await;
+                    motion(&mut controller, port, 0, 10).await;
+                    motion(&mut controller, port, 0, 10).await;
                     assert_eq!(mouse(), (0,0,wheel,0));
                     Timer::after(Duration::from_millis(400)).await;
-                    motion(&mut controller, port, 20, 0).await;
+                    motion(&mut controller, port, 10, 0).await;
+                    motion(&mut controller, port, 10, 0).await;
                     assert_eq!(mouse(), (0,0,0,pan));
                     Timer::after(Duration::from_millis(400)).await;
                 }
@@ -395,12 +401,16 @@ mod ports {
             trackpoint_setting(&keymap, 5, 14).await;
             motion(&mut controller, 1, 120, 120).await;
             no_report();
-            motion(&mut controller, 0, 0, 20).await;
+            motion(&mut controller, 0, 0, 10).await;
+            motion(&mut controller, 0, 0, 10).await;
             assert_eq!(mouse(), (0, 0, -1, 0));
             trackpoint_setting(&keymap, 5, 18).await; // YDX divisor 80, PAW divisor 20
-            motion(&mut controller, 1, 0, 80).await;
+            for _ in 0..8 {
+                motion(&mut controller, 1, 0, 10).await;
+            }
             assert_eq!(mouse(), (0, 0, -1, 0));
-            motion(&mut controller, 0, 0, 20).await;
+            motion(&mut controller, 0, 0, 10).await;
+            motion(&mut controller, 0, 0, 10).await;
             assert_eq!(mouse(), (0, 0, -1, 0));
             no_report();
         });
@@ -498,7 +508,8 @@ mod ports {
             keyboard.process_inner(KeyboardEvent::key(0, 0, true)).await;
             assert_eq!(keymap.active_layer(), 3);
             USB_REPORT_CHANNEL.clear();
-            motion(&mut controller, 0, 0, 19).await;
+            motion(&mut controller, 0, 0, 10).await;
+            motion(&mut controller, 0, 0, 9).await;
             no_report();
 
             // Hold gesture trigger and flick: consumes motion and calls reset_state().
@@ -527,7 +538,8 @@ mod ports {
             Timer::after(Duration::from_millis(500)).await;
             motion(&mut controller, 0, 0, 1).await;
             no_report();
-            motion(&mut controller, 0, 0, 19).await;
+            motion(&mut controller, 0, 0, 10).await;
+            motion(&mut controller, 0, 0, 9).await;
             assert_eq!(mouse(), (0, 0, -1, 0));
             no_report();
 
@@ -782,6 +794,43 @@ mod ports {
             USB_REPORT_CHANNEL.clear();
             motion(&mut controller, 0, 5, 0).await;
             assert_eq!(mouse(), (-1, 0, 0, 0));
+            no_report();
+        });
+    }
+
+    #[test]
+    fn pointing_motion_resolves_pending_scroll_layer_hold_immediately() {
+        let mut fixture = Fixture::new();
+        let keymap = fixture.keymap();
+        let mut keyboard = Keyboard::new(&keymap);
+        let mut controller = PointingModeController::<2>::new(&keymap);
+        block_on(async {
+            // Press LT(3, I) at (0, 4): Layer 3 is pending until hold_timeout (200ms) or ball motion.
+            keyboard.process_inner(KeyboardEvent::key(0, 4, true)).await;
+            assert_eq!(keymap.active_layer(), 0);
+            assert!(rmk::keyboard::has_pending_pointing_hold());
+            USB_REPORT_CHANNEL.clear();
+
+            // Minor bump (< 8 raw counts) is suppressed without cursor jump or hold wake.
+            motion(&mut controller, 0, 3, 2).await;
+            no_report();
+            assert_eq!(keymap.active_layer(), 0);
+
+            // Reaching >= 8 cumulative raw counts signals instant hold wake, still without cursor jump.
+            motion(&mut controller, 0, 0, 4).await;
+            no_report();
+            select(keyboard.run(), Timer::after(Duration::from_millis(20))).await;
+            assert_eq!(keymap.active_layer(), 3);
+            assert!(!rmk::keyboard::has_pending_pointing_hold());
+
+            // Subsequent ball motion immediately emits scroll wheel ticks (Layer 3), not cursor motion.
+            motion(&mut controller, 0, 0, 10).await;
+            motion(&mut controller, 0, 0, 10).await;
+            assert_eq!(mouse(), (0, 0, -1, 0));
+
+            // Releasing LT(3, I) exits Layer 3 without typing 'I'.
+            keyboard.process_inner(KeyboardEvent::key(0, 4, false)).await;
+            assert_eq!(keymap.active_layer(), 0);
             no_report();
         });
     }

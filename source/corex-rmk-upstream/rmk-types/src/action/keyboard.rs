@@ -25,4 +25,10 @@ pub enum KeyboardAction {
     ComboToggle,
     /// Toggle Caps Word
     CapsWordToggle,
+    /// Toggle Windows / Mac OS mode override for the active connection slot
+    OsModeToggle,
+    /// Force Mac OS mode for the active connection slot
+    OsModeMac,
+    /// Force Windows OS mode for the active connection slot
+    OsModeWin,
 }

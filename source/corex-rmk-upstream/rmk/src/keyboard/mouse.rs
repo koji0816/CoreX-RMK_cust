@@ -140,11 +140,15 @@ impl DirectionState {
     }
 }
 
+const ENC_WHEEL_FAST_MS: u64 = 55;
+const ENC_WHEEL_BRISK_MS: u64 = 110;
+
 pub(crate) struct MouseState {
     pub report: MouseReport,
     accel: u8,
     movement: DirectionState,
     wheel: DirectionState,
+    last_enc_wheel: Option<(Direction, Instant, u8)>,
 }
 
 impl Default for MouseState {
@@ -166,12 +170,65 @@ impl MouseState {
             accel: 0,
             movement: DirectionState::default(),
             wheel: DirectionState::default(),
+            last_enc_wheel: None,
         }
     }
 
-    /// Process a mouse key event (press or release).
+    /// Process a mouse key event (press or release) from a non-encoder position.
     pub fn process(&mut self, key: HidKeyCode, pressed: bool, config: &MouseKeyConfig) -> MouseAction {
+        self.process_for_pos(key, pressed, false, config)
+    }
+
+    /// Process a mouse key event, applying rotational wheel acceleration when
+    /// `is_encoder && pressed` for wheel bindings (within the same single HID report).
+    pub fn process_for_pos(
+        &mut self,
+        key: HidKeyCode,
+        pressed: bool,
+        is_encoder: bool,
+        config: &MouseKeyConfig,
+    ) -> MouseAction {
+        self.process_for_pos_at(key, pressed, is_encoder, Instant::now(), config)
+    }
+
+    fn encoder_wheel_multiplier(&mut self, direction: Direction, now: Instant) -> i16 {
+        let (streak, mult) = match self.last_enc_wheel {
+            Some((prev_dir, prev_at, prev_streak)) if prev_dir == direction => {
+                let dt_ms = now.saturating_duration_since(prev_at).as_millis();
+                if dt_ms < ENC_WHEEL_FAST_MS {
+                    let next_streak = prev_streak.saturating_add(1);
+                    let mult = if next_streak >= 3 {
+                        4
+                    } else if next_streak >= 2 {
+                        2
+                    } else {
+                        1
+                    };
+                    (next_streak, mult)
+                } else if dt_ms < ENC_WHEEL_BRISK_MS {
+                    let next_streak = prev_streak.saturating_add(1);
+                    let mult = if next_streak >= 2 { 2 } else { 1 };
+                    (next_streak, mult)
+                } else {
+                    (1, 1)
+                }
+            }
+            _ => (1, 1),
+        };
+        self.last_enc_wheel = Some((direction, now, streak));
+        mult
+    }
+
+    fn process_for_pos_at(
+        &mut self,
+        key: HidKeyCode,
+        pressed: bool,
+        is_encoder: bool,
+        now: Instant,
+        config: &MouseKeyConfig,
+    ) -> MouseAction {
         if let Ok(category) = MouseCategory::try_from(key) {
+            let mut enc_wheel_mult: i16 = 1;
             match category {
                 MouseCategory::Movement(direction) => {
                     // delay is only consumed on new-activation (false→true) inside update()
@@ -182,6 +239,9 @@ impl MouseState {
                     // delay is only consumed on new-activation (false→true) inside update()
                     let delay = config.get_wheel_delay(self.wheel.repeat);
                     self.wheel.update(direction, pressed, delay);
+                    if is_encoder && pressed {
+                        enc_wheel_mult = self.encoder_wheel_multiplier(direction, now);
+                    }
                 }
                 MouseCategory::Accel(bit) => {
                     if pressed {
@@ -203,6 +263,10 @@ impl MouseState {
 
             let old_report = self.report;
             self.recalculate_report(config);
+            if enc_wheel_mult > 1 {
+                self.report.wheel = self.report.wheel.saturating_mul(enc_wheel_mult);
+                self.report.pan = self.report.pan.saturating_mul(enc_wheel_mult);
+            }
 
             if old_report != self.report {
                 // Relative HID axes (x, y, wheel, pan) are per-report deltas, not held
@@ -1108,5 +1172,137 @@ mod test {
         state.process(HidKeyCode::MouseWheelRight, true, &config);
         assert!(state.report.pan > 0, "WheelRight should produce positive pan");
         assert_eq!(state.report.wheel, 0);
+    }
+
+    // -- O. FPC encoder rotational wheel acceleration -------------------------
+
+    #[test]
+    fn encoder_wheel_accel_ramps_1x_2x_4x_and_resets_on_pause_or_reversal() {
+        let mut state = MouseState::new();
+        let config = default_config();
+        let at = Instant::from_millis;
+
+        // Detent 1: initial slow tick -> 1x
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, true, at(1_000), &config),
+            MouseAction::SendReport
+        );
+        assert_eq!(state.report.wheel, 1);
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseWheelDown, false, true, at(1_005), &config),
+            MouseAction::None
+        );
+
+        // Detent 2: fast (< 55ms), streak=2 -> 2x
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, true, at(1_040), &config),
+            MouseAction::SendReport
+        );
+        assert_eq!(state.report.wheel, 2);
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseWheelDown, false, true, at(1_045), &config),
+            MouseAction::None
+        );
+
+        // Detent 3: fast (< 55ms), streak=3 -> 4x in the same single report
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, true, at(1_080), &config),
+            MouseAction::SendReport
+        );
+        assert_eq!(state.report.wheel, 4);
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseWheelDown, false, true, at(1_085), &config),
+            MouseAction::None
+        );
+
+        // Detent 4: brisk (55ms <= dt < 110ms), streak=4 -> 2x
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, true, at(1_160), &config),
+            MouseAction::SendReport
+        );
+        assert_eq!(state.report.wheel, 2);
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseWheelDown, false, true, at(1_165), &config),
+            MouseAction::None
+        );
+
+        // Detent 5: direction reversal immediately resets streak -> 1x (negative for WheelUp)
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseWheelUp, true, true, at(1_190), &config),
+            MouseAction::SendReport
+        );
+        assert_eq!(state.report.wheel, -1);
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseWheelUp, false, true, at(1_195), &config),
+            MouseAction::None
+        );
+
+        // Detent 6: pause >= 110ms resets streak -> 1x
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseWheelUp, true, true, at(1_300), &config),
+            MouseAction::SendReport
+        );
+        assert_eq!(state.report.wheel, -1);
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseWheelUp, false, true, at(1_305), &config),
+            MouseAction::None
+        );
+
+        // Horizontal wheel pan also accelerates on fast encoder ticks
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseWheelRight, true, true, at(2_000), &config),
+            MouseAction::SendReport
+        );
+        assert_eq!(state.report.pan, 1);
+        state.process_for_pos_at(HidKeyCode::MouseWheelRight, false, true, at(2_005), &config);
+        state.process_for_pos_at(HidKeyCode::MouseWheelRight, true, true, at(2_030), &config);
+        assert_eq!(state.report.pan, 2);
+        state.process_for_pos_at(HidKeyCode::MouseWheelRight, false, true, at(2_035), &config);
+        state.process_for_pos_at(HidKeyCode::MouseWheelRight, true, true, at(2_060), &config);
+        assert_eq!(state.report.pan, 4);
+    }
+
+    #[test]
+    fn non_encoder_wheel_and_non_wheel_keys_keep_existing_behavior() {
+        let mut state = MouseState::new();
+        let config = default_config();
+        let at = Instant::from_millis;
+
+        // Non-encoder rapid wheel taps stay 1x and do not touch encoder streak.
+        for t in [1_000, 1_020, 1_040, 1_060] {
+            assert_eq!(
+                state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, false, at(t), &config),
+                MouseAction::SendReport
+            );
+            assert_eq!(state.report.wheel, 1);
+            assert_eq!(
+                state.process_for_pos_at(HidKeyCode::MouseWheelDown, false, false, at(t + 5), &config),
+                MouseAction::None
+            );
+        }
+        assert!(state.last_enc_wheel.is_none());
+
+        // Buttons and movement keys are unaffected even if is_encoder is true.
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseBtn1, true, true, at(2_000), &config),
+            MouseAction::SendReport
+        );
+        assert_eq!(state.report.buttons, 1);
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseBtn1, false, true, at(2_005), &config),
+            MouseAction::SendReport
+        );
+        assert_eq!(state.report.buttons, 0);
+
+        let expected_move = {
+            let mut baseline = MouseState::new();
+            baseline.process(HidKeyCode::MouseRight, true, &config);
+            baseline.report.x
+        };
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseRight, true, true, at(2_010), &config),
+            MouseAction::SendReport
+        );
+        assert_eq!(state.report.x, expected_move);
     }
 }

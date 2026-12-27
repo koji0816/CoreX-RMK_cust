@@ -4,7 +4,7 @@ mod covered_switch;
 
 use core::cell::RefCell;
 
-use embassy_time::Duration;
+use embassy_time::{Duration, Instant};
 use rmk_types::action::{Action, EncoderAction, KeyAction};
 use rmk_types::fork::Fork;
 use rmk_types::morse::{Morse, MorseProfile};
@@ -136,6 +136,8 @@ struct KeyMapInner<'a> {
     hand: &'a [Hand],
     /// Mouse button state
     mouse_buttons: u8,
+    /// Timestamp of the most recent press edge (0 -> 1) on MB1, MB2, or MB3
+    last_mouse_press: Option<Instant>,
     /// VIA/Vial layout options; persisted via `LayoutOption`
     layout_option: u32,
     macros: Macros<'a>,
@@ -455,6 +457,7 @@ impl<'a> KeyMap<'a> {
                 behavior,
                 hand,
                 mouse_buttons: 0,
+                last_mouse_press: None,
                 layout_option: data.layout_option,
                 macros,
                 #[cfg(feature = "host_lock")]
@@ -713,6 +716,12 @@ impl<'a> KeyMap<'a> {
             .unwrap_or(morse.default_profile)
     }
 
+    /// Return the explicitly configured per-key morse profile at `idx`, or
+    /// `None` when the key falls back to `default_profile`.
+    pub(crate) fn explicit_morse_profile(&self, idx: u8) -> Option<MorseProfile> {
+        self.inner.borrow().behavior.morse.profiles.get(idx as usize).copied()
+    }
+
     pub(crate) fn mouse_key_config(&self) -> MouseKeyConfig {
         self.inner.borrow().behavior.mouse_key
     }
@@ -786,7 +795,17 @@ impl<'a> KeyMap<'a> {
     }
 
     pub(crate) fn set_mouse_buttons(&self, buttons: u8) {
-        self.inner.borrow_mut().mouse_buttons = buttons;
+        let mut inner = self.inner.borrow_mut();
+        let prev = inner.mouse_buttons;
+        inner.mouse_buttons = buttons;
+        if (buttons & !prev) & 0x07 != 0 {
+            inner.last_mouse_press = Some(Instant::now());
+        }
+    }
+
+    /// Timestamp of the most recent press edge (0 -> 1) on MB1, MB2, or MB3.
+    pub fn last_mouse_press(&self) -> Option<Instant> {
+        self.inner.borrow().last_mouse_press
     }
 
     pub(crate) fn get_action_by_flat_index(&self, index: usize) -> KeyAction {
@@ -1160,5 +1179,54 @@ mod test {
         // Deactivate Layer 3: Layer 2 resolves col 0 again.
         keymap.deactivate_layer(3);
         assert!(keymap.is_resolved_on_layer(p0, 2));
+    }
+
+    #[test]
+    fn last_mouse_press_stamps_on_mb1_mb2_mb3_press_edges_only() {
+        use embassy_time::Timer;
+
+        use crate::config::{BehaviorConfig, PositionalConfig};
+        use crate::keymap::{KeyMap, KeymapData};
+        use crate::test_support::test_block_on as block_on;
+
+        let mut data = KeymapData::<1, 1, 1>::new([[[k!(A)]]]);
+        let mut behavior = BehaviorConfig::default();
+        let positional = PositionalConfig::<1, 1>::default();
+        let keymap = KeyMap::build(&mut data, &mut behavior, &positional);
+
+        block_on(async {
+            assert_eq!(keymap.last_mouse_press(), None);
+
+            // MB4/MB5 (bits 3..4) must not stamp click-freeze.
+            keymap.set_mouse_buttons(0x18);
+            assert_eq!(keymap.last_mouse_press(), None);
+            keymap.set_mouse_buttons(0x00);
+            assert_eq!(keymap.last_mouse_press(), None);
+
+            // MB1 0 -> 1 stamps.
+            keymap.set_mouse_buttons(0x01);
+            let t1 = keymap.last_mouse_press().expect("MB1 press must stamp");
+
+            // Holding MB1 without a new press edge must not overwrite the stamp.
+            Timer::after_millis(10).await;
+            keymap.set_mouse_buttons(0x01);
+            assert_eq!(keymap.last_mouse_press(), Some(t1));
+
+            // Releasing MB1 (1 -> 0) must not overwrite the stamp.
+            Timer::after_millis(10).await;
+            keymap.set_mouse_buttons(0x00);
+            assert_eq!(keymap.last_mouse_press(), Some(t1));
+
+            // Pressing MB2 or MB3 (0 -> 1) produces a fresh stamp.
+            Timer::after_millis(10).await;
+            keymap.set_mouse_buttons(0x02);
+            let t2 = keymap.last_mouse_press().expect("MB2 press must stamp");
+            assert!(t2 > t1);
+
+            Timer::after_millis(10).await;
+            keymap.set_mouse_buttons(0x06); // MB2 held + MB3 pressed
+            let t3 = keymap.last_mouse_press().expect("MB3 press must stamp");
+            assert!(t3 > t2);
+        });
     }
 }

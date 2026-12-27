@@ -256,6 +256,10 @@ pub(crate) async fn process_vial<'a>(
                 SettingKey::PriorIdleTime => {
                     let prior_idle_time = u16::from_le_bytes([report.output_data[4], report.output_data[5]]);
                     let _ = ctx.set_morse_prior_idle_time(prior_idle_time).await;
+                    let new_profile = ctx
+                        .morse_default_profile()
+                        .with_enable_flow_tap(Some(prior_idle_time > 0));
+                    let _ = ctx.set_morse_default_profile(new_profile).await;
                 }
             }
         }
@@ -483,5 +487,63 @@ mod tests {
             }
             _ => panic!("Expected Combo"),
         }
+    }
+
+    #[test]
+    fn prior_idle_time_setting_syncs_enable_flow_tap() {
+        use embassy_futures::block_on;
+        use embassy_futures::select::select;
+
+        use crate::config::{BehaviorConfig, PositionalConfig, VialConfig};
+        use crate::keymap::{KeyMap, KeymapData};
+
+        let mut data = KeymapData::new([[[KeyAction::No]]]);
+        let mut behavior = BehaviorConfig::default();
+        let positional = PositionalConfig::<1, 1>::default();
+        let keymap = block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        let ctx = KeyboardContext::new(&keymap);
+        let vial_config = VialConfig::default();
+        #[cfg(feature = "host_lock")]
+        let locker = super::super::lock::VialLock::new(&[], &keymap, true);
+
+        let run_set = |ms: u16| {
+            let mut output_data = [0u8; 32];
+            output_data[0] = 0xFE; // ViaCommand::Vial
+            output_data[1] = 0x0B; // VialCommand::SetBehaviorSetting
+            LittleEndian::write_u16(&mut output_data[2..4], 0x1B); // SettingKey::PriorIdleTime
+            LittleEndian::write_u16(&mut output_data[4..6], ms);
+            let mut report = ViaReport {
+                input_data: output_data,
+                output_data,
+            };
+            block_on(select(
+                process_vial(
+                    &mut report,
+                    &vial_config,
+                    #[cfg(feature = "host_lock")]
+                    &locker,
+                    &ctx,
+                ),
+                crate::test_support::drain_flash_channel(),
+            ));
+        };
+
+        // Initially flow tap is unset in default profile
+        assert_eq!(ctx.morse_default_profile().enable_flow_tap(), None);
+
+        // Setting 0 disables flow tap
+        run_set(0);
+        assert_eq!(ctx.morse_prior_idle_time().as_millis(), 0);
+        assert_eq!(ctx.morse_default_profile().enable_flow_tap(), Some(false));
+
+        // Setting non-zero PriorIdleTime enables flow tap
+        run_set(150);
+        assert_eq!(ctx.morse_prior_idle_time().as_millis(), 150);
+        assert_eq!(ctx.morse_default_profile().enable_flow_tap(), Some(true));
+
+        // Setting back to 0 disables flow tap again
+        run_set(0);
+        assert_eq!(ctx.morse_prior_idle_time().as_millis(), 0);
+        assert_eq!(ctx.morse_default_profile().enable_flow_tap(), Some(false));
     }
 }

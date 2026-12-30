@@ -117,8 +117,8 @@ impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
                 || config.prior_idle_time.is_some()
                 || config.keep_on_modifier;
             let device_id = config.device_id;
-            let higher_layer_active =
-                config.ignore_higher_layer && keymap.get_activated_layer() > config.target_layer;
+            let higher_layer_active = config.ignore_higher_layer
+                && is_pointing_compatible_higher_layer(config.target_layer, keymap.get_activated_layer());
             if entries
                 .push(EntryState {
                     config,
@@ -151,6 +151,7 @@ impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
         if !AUTO_MOUSE_LAYER_ENABLED.load(Ordering::Acquire)
             || AUTO_MOUSE_LAYER_SUPPRESSED.load(Ordering::Acquire)
             || crate::input_device::pointing::gesture::is_suppressing_motion()
+            || crate::keyboard::has_pending_pointing_hold()
         {
             return;
         }
@@ -407,6 +408,12 @@ fn is_entry_paused(entry: &EntryState, held: &HeldKeys) -> bool {
     entry.higher_layer_active || is_entry_paused_by_held(&entry.config, held)
 }
 
+/// Pointing-compatible higher layers (Scroll L3, Sniper L7) that may overlay
+/// AML without deactivating it, pausing and re-arming `post_click_timeout`.
+fn is_pointing_compatible_higher_layer(target_layer: u8, layer: u8) -> bool {
+    layer > target_layer && matches!(layer, 3 | 7)
+}
+
 fn layer_change_step(
     entries: &mut [EntryState],
     held: &HeldKeys,
@@ -416,7 +423,8 @@ fn layer_change_step(
 ) {
     for entry in entries.iter_mut() {
         let was_higher = entry.higher_layer_active;
-        let now_higher = entry.config.ignore_higher_layer && top > entry.config.target_layer;
+        let now_higher = entry.config.ignore_higher_layer
+            && is_pointing_compatible_higher_layer(entry.config.target_layer, top);
         entry.higher_layer_active = now_higher;
 
         if entry.self_activated && !is_layer_active(entry.config.target_layer) {
@@ -650,6 +658,16 @@ fn classify_action(cfg: &AutoMouseLayerConfig, action: Action) -> KeyClass {
                 KeyClass::Unclassifiable
             }
         }
+        Action::LayerOn(layer)
+        | Action::LayerToggle(layer)
+        | Action::LayerToggleOnly(layer)
+        | Action::LayerOnWithModifier(layer, _)
+            if cfg.deactivate_on_key
+                && layer != cfg.target_layer
+                && !is_pointing_compatible_higher_layer(cfg.target_layer, layer) =>
+        {
+            KeyClass::NonMouse
+        }
         Action::TriggerMacro(_) | Action::KeyboardControl(KeyboardAction::CapsWordToggle) => KeyClass::NonMouse,
         _ => KeyClass::Unclassifiable,
     }
@@ -708,20 +726,27 @@ fn action_step_with_layer_check(
         for i in 0..entries.len() {
             let mut class = classify_event(&entries[i].config, pos, action);
             if entries[i].self_activated
+                && matches!(class, KeyClass::Unclassifiable)
+                && matches!(action, Action::User(COREX_GESTURE_TRIGGER_USER_ID))
+            {
+                class = KeyClass::MouseClick;
+            } else if entries[i].self_activated
                 && entries[i].config.keep_target_layer_keys
                 && is_defined_on_target_layer(entries[i].config.target_layer, pos)
+                && matches!(class, KeyClass::NonMouse)
+                && !matches!(
+                    action,
+                    Action::LayerOn(_)
+                        | Action::LayerToggle(_)
+                        | Action::LayerToggleOnly(_)
+                        | Action::LayerOnWithModifier(_, _)
+                )
             {
-                if matches!(class, KeyClass::NonMouse) {
-                    class = if matches!(action, Action::Modifier(_)) {
-                        KeyClass::ExtraKey
-                    } else {
-                        KeyClass::MouseClick
-                    };
-                } else if matches!(class, KeyClass::Unclassifiable)
-                    && matches!(action, Action::User(COREX_GESTURE_TRIGGER_USER_ID))
-                {
-                    class = KeyClass::MouseClick;
-                }
+                class = if matches!(action, Action::Modifier(_)) {
+                    KeyClass::ExtraKey
+                } else {
+                    KeyClass::MouseClick
+                };
             }
             match class {
                 KeyClass::NonMouse => {
@@ -1642,10 +1667,11 @@ mod tests {
 
     #[test]
     fn keypress_step_keeps_layer_active_for_non_key_actions() {
-        // Layer switches, user keys, and one-shot modifiers emit no keycode and
-        // must never deactivate; the timeout path handles clearing.
+        // Target-layer/pointing-compatible layer switches, user keys, and one-shot
+        // modifiers emit no keycode and must never deactivate; the timeout path handles clearing.
         for action in [
-            Action::LayerOn(2),
+            Action::LayerOn(3),
+            Action::LayerOn(7),
             Action::User(0),
             Action::KeyboardControl(KeyboardAction::ComboToggle),
             Action::OneShotModifier(ModifierCombination::LCTRL),
@@ -3572,5 +3598,174 @@ mod tests {
             assert!(rearmed >= before_return + Duration::from_millis(250));
             assert!(keymap.is_layer_active(2));
         });
+    }
+
+    #[test]
+    fn pending_pointing_hold_suppresses_aml_activation() {
+        let _guard = RUNNER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use rmk_types::action::KeyAction;
+
+        use crate::config::{BehaviorConfig, PositionalConfig};
+        use crate::keymap::KeymapData;
+
+        struct ResetPendingHold;
+        impl Drop for ResetPendingHold {
+            fn drop(&mut self) {
+                super::super::PENDING_POINTING_HOLD.store(false, Ordering::Release);
+            }
+        }
+        let _reset = ResetPendingHold;
+
+        AUTO_MOUSE_LAYER_ENABLED.store(true, Ordering::Release);
+        AUTO_MOUSE_LAYER_SUPPRESSED.store(false, Ordering::Release);
+        AUTO_MOUSE_LAYER_CONTROL_CHANGED.reset();
+        crate::input_device::pointing::gesture::cancel();
+
+        let mut behavior = BehaviorConfig::default();
+        behavior.auto_mouse_layer.push(corex_style_entry().config).unwrap();
+        let mut data: KeymapData<1, 1, 4> = KeymapData::new([[[KeyAction::No]]; 4]);
+        let positional = PositionalConfig::<1, 1>::default();
+        let keymap = embassy_futures::block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        let mut runner = AutoMouseLayerRunner::new(&keymap);
+        let motion = event_for(0, [axis(Axis::X, 5), axis(Axis::Y, 0), axis(Axis::Z, 0)]);
+
+        // While a buffered LT(3|7|8) hold is pending, ball motion must NOT activate AML Layer 2.
+        super::super::PENDING_POINTING_HOLD.store(true, Ordering::Release);
+        embassy_futures::block_on(runner.on_pointing_event(motion));
+        assert!(
+            !keymap.is_layer_active(2),
+            "pending pointing hold must suppress AML activation"
+        );
+        assert!(!runner.entries[0].self_activated);
+
+        // Once the pending hold clears, normal motion activates AML Layer 2 again.
+        super::super::PENDING_POINTING_HOLD.store(false, Ordering::Release);
+        embassy_futures::block_on(runner.on_pointing_event(motion));
+        assert!(keymap.is_layer_active(2));
+        assert!(runner.entries[0].self_activated);
+    }
+
+    #[test]
+    fn layer_switches_deactivate_aml_except_target_and_pointing_higher_layers() {
+        let deactivating_actions = [
+            Action::LayerOn(0),
+            Action::LayerOn(1),
+            Action::LayerOn(4),
+            Action::LayerOn(5),
+            Action::LayerOn(6),
+            Action::LayerOn(8),
+            Action::LayerToggle(1),
+            Action::LayerToggle(4),
+            Action::LayerToggleOnly(6),
+            Action::LayerOnWithModifier(8, ModifierCombination::LSHIFT),
+        ];
+        for action in deactivating_actions {
+            let mut entry = corex_style_entry();
+            entry.config = entry.config.with_keep_target_layer_keys();
+            let mut entries = [entry];
+            let mut held = HeldKeys::default();
+            pointing_step(&mut entries, 0, at(1_000), true, &held);
+            assert!(entries[0].self_activated);
+
+            // Even if defined on target_layer, a non-pointing layer switch must deactivate AML.
+            let released = action_step_with_layer_check(
+                &mut entries,
+                &mut held,
+                press_at(action, 0, 0),
+                at(1_100),
+                |_, _| true,
+            );
+            assert_eq!(released.as_slice(), &[2], "{:?} must deactivate AML", action);
+            assert!(!entries[0].self_activated);
+        }
+
+        // Target layer (2) and pointing-compatible higher layers (Scroll 3, Sniper 7) keep AML active.
+        for action in [
+            Action::LayerOn(2),
+            Action::LayerOn(3),
+            Action::LayerOn(7),
+            Action::LayerToggle(3),
+            Action::LayerToggleOnly(7),
+            Action::LayerOnWithModifier(3, ModifierCombination::LCTRL),
+        ] {
+            let mut entries = [corex_style_entry()];
+            let mut held = HeldKeys::default();
+            pointing_step(&mut entries, 0, at(1_000), true, &held);
+            let released = action_step(&mut entries, &mut held, press_at(action, 0, 0), at(1_100));
+            assert!(released.is_empty(), "{:?} must keep AML active", action);
+            assert!(entries[0].self_activated);
+            assert_eq!(entries[0].last_typing_key_at, None);
+        }
+    }
+
+    #[test]
+    fn layer_change_step_pauses_only_for_scroll_l3_and_sniper_l7_not_caret_or_other_layers() {
+        let mut entries = [corex_style_entry()];
+        let held = HeldKeys::default();
+
+        // Activate AML and arm post_click_timeout (deadline = 1_250).
+        pointing_step(&mut entries, 0, at(1_000), true, &held);
+        entries[0].clicked = true;
+        entries[0].deadline = Some(at(1_250));
+
+        // Sniper L7 pauses and re-arms post_click_timeout on return.
+        layer_change_step(&mut entries, &held, 7, at(1_100), |l| l == 2 || l == 7);
+        assert!(entries[0].higher_layer_active);
+        assert_eq!(earliest_deadline(&entries, &held), None);
+        assert!(timeout_step(&mut entries, at(1_500), &held).is_empty());
+
+        layer_change_step(&mut entries, &held, 2, at(1_600), |l| l == 2);
+        assert!(!entries[0].higher_layer_active);
+        assert_eq!(entries[0].deadline, Some(at(1_850)));
+
+        // Non-pointing higher layers (L4, L6, L8 Caret) must NOT pause or re-arm AML.
+        for top in [4u8, 6, 8] {
+            entries[0].deadline = Some(at(2_000));
+            layer_change_step(&mut entries, &held, top, at(1_900), |l| l == 2 || l == top);
+            assert!(
+                !entries[0].higher_layer_active,
+                "layer {} must not set higher_layer_active",
+                top
+            );
+            assert_eq!(earliest_deadline(&entries, &held), Some(at(2_000)));
+            layer_change_step(&mut entries, &held, 2, at(1_950), |l| l == 2);
+            assert_eq!(
+                entries[0].deadline,
+                Some(at(2_000)),
+                "returning from layer {} must not re-arm deadline",
+                top
+            );
+        }
+        assert_eq!(timeout_step(&mut entries, at(2_000), &held).as_slice(), &[2]);
+        assert!(!entries[0].self_activated);
+    }
+
+    #[test]
+    fn user28_resolved_on_base_layer_still_promotes_to_mouse_click_when_aml_active() {
+        // corex_style_entry has keep_target_layer_keys = false, simulating User(28) on Layer 0 with `_` on L2.
+        let mut entries = [corex_style_entry()];
+        let mut held = HeldKeys::default();
+
+        // While AML is inactive, pressing User(28) stays Unclassifiable (does not stamp last_typing_key_at).
+        let press = press_at(Action::User(COREX_GESTURE_TRIGGER_USER_ID), 1, 3);
+        let rel = release_at(Action::User(COREX_GESTURE_TRIGGER_USER_ID), 1, 3);
+        action_step(&mut entries, &mut held, press, at(500));
+        action_step(&mut entries, &mut held, rel, at(550));
+        assert_eq!(entries[0].last_typing_key_at, None);
+        assert!(held.is_empty());
+
+        // While AML is active, pressing User(28) even when NOT defined on target_layer promotes to MouseClick.
+        pointing_step(&mut entries, 0, at(1_000), true, &held);
+        assert!(entries[0].self_activated);
+        assert!(action_step(&mut entries, &mut held, press, at(1_100)).is_empty());
+        assert!(entries[0].clicked);
+        assert!(!held.is_empty());
+
+        // Releasing User(28) arms post_click_timeout (250ms) so AML exits cleanly.
+        action_step(&mut entries, &mut held, rel, at(1_200));
+        assert!(held.is_empty());
+        assert_eq!(entries[0].deadline, Some(at(1_450)));
+        assert_eq!(timeout_step(&mut entries, at(1_450), &held).as_slice(), &[2]);
+        assert!(!entries[0].self_activated);
     }
 }

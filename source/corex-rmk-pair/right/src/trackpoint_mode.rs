@@ -61,6 +61,7 @@ pub struct PointingModeController<'a, const N: usize> {
     scales: [crate::paw_wire::Scale; N],
     cursor_gain: [i32; N],
     pending_hold_travel: u16,
+    pending_hold_gen: u32,
 }
 
 impl<const N: usize> PollingProcessor for PointingModeController<'_, N> {
@@ -121,6 +122,7 @@ impl<'a, const N: usize> PointingModeController<'a, N> {
             scales: core::array::from_fn(|_| Default::default()),
             cursor_gain: [0; N],
             pending_hold_travel: 0,
+            pending_hold_gen: rmk::keyboard::pending_pointing_hold_generation(),
         }
     }
     fn reset_scales(&mut self) {
@@ -128,10 +130,18 @@ impl<'a, const N: usize> PointingModeController<'a, N> {
             scale.reset();
         }
     }
-    async fn refresh(&mut self) {
+    fn sync_pending_hold(&mut self) {
+        let generation = rmk::keyboard::pending_pointing_hold_generation();
+        if self.pending_hold_gen != generation {
+            self.pending_hold_gen = generation;
+            self.pending_hold_travel = 0;
+        }
         if !rmk::keyboard::has_pending_pointing_hold() {
             self.pending_hold_travel = 0;
         }
+    }
+    async fn refresh(&mut self) {
+        self.sync_pending_hold();
         // Read the current layer, including a stored default layer at startup.
         #[cfg(feature="left-modules")]
         self.remote.refresh_mode();
@@ -203,6 +213,7 @@ impl<'a, const N: usize> PointingModeController<'a, N> {
             }
             return;
         }
+        self.sync_pending_hold();
         if rmk::keyboard::has_pending_pointing_hold() {
             self.pending_hold_travel = self
                 .pending_hold_travel

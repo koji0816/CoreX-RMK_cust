@@ -314,6 +314,16 @@ impl<'a> Keyboard<'a> {
             _ => None,
         };
         let timeout = per_key.or_else(|| {
+            // Do not let global quick_tap_timeout hijack Vial Tap Dance (`KeyAction::Morse`)
+            // entries that define a `DOUBLE_TAP` or `HOLD_AFTER_TAP` (or longer) continuation;
+            // explicit per-key `quick_tap_timeout_ms` still applies above.
+            if let KeyAction::Morse(idx) = key_action
+                && keymap
+                    .get_morse(*idx as usize)
+                    .is_some_and(|m| m.actions.iter().any(|(p, _)| *p != TAP && p.starts_with(TAP)))
+            {
+                return None;
+            }
             if matches!(
                 Self::action_from_pattern(keymap, key_action, TAP),
                 Action::Key(KeyCode::Hid(

@@ -488,19 +488,15 @@ async fn wait_before_sleep_retry(
     ended: &Channel<NoopRawMutex, usize, { crate::SPLIT_PERIPHERALS_NUM }>,
     pause: Duration,
 ) {
-    let deadline = Instant::now() + pause;
-    while crate::state::current_sleep_state() && Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if with_timeout(
-            remaining.min(Duration::from_secs(1)),
-            ended.ready_to_receive(),
-        )
-        .await
-        .is_ok()
-        {
-            break;
-        }
+    if !crate::state::current_sleep_state() {
+        return;
     }
+    let _ = select3(
+        ended.ready_to_receive(),
+        crate::ble::sleep::wait_for_wake(),
+        Timer::after(pause),
+    )
+    .await;
 }
 
 // When no peripheral address is saved, the central should first scan for peripheral.
@@ -1309,16 +1305,29 @@ mod tests {
     #[test]
     fn a_right_key_interrupts_the_reconnect_pause() {
         block_on(async {
-            SLEEPING_STATE.store(true, Ordering::Release);
             let ended = Channel::new();
-            let started = Instant::now();
-            let wake = async {
-                Timer::after_millis(100).await;
-                SLEEPING_STATE.store(false, Ordering::Release);
-                core::future::pending::<()>().await;
+            let script = async {
+                crate::ble::sleep::request_sleep();
+                Timer::after_millis(10).await;
+                assert!(crate::state::current_sleep_state());
+
+                let started = Instant::now();
+                let wake = async {
+                    Timer::after_millis(100).await;
+                    crate::ble::sleep::report_activity();
+                    core::future::pending::<()>().await;
+                };
+                select(wait_before_sleep_retry(&ended, Duration::from_secs(30)), wake).await;
+                assert!(
+                    started.elapsed() < Duration::from_millis(150),
+                    "wake must interrupt sleep retry immediately without 1Hz polling"
+                );
             };
-            select(wait_before_sleep_retry(&ended, Duration::from_secs(30)), wake).await;
-            assert!(started.elapsed() <= Duration::from_millis(1001));
+            select(
+                crate::ble::sleep::run_sleep_manager_for_test(Duration::from_secs(60)),
+                script,
+            )
+            .await;
         });
     }
 

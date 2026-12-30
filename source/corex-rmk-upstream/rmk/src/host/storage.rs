@@ -1,9 +1,24 @@
 use embassy_time::Duration;
 use embedded_storage_async::nor_flash::NorFlash as AsyncNorFlash;
 use rmk_types::constants::MACRO_CHUNK_SIZE;
+use rmk_types::morse::MorseProfile;
 
 use crate::keyboard::combo::Combo;
 use crate::storage::{Storage, StorageKey, StorageValue, print_storage_error};
+
+/// Merge a persisted `MorseProfile` with the compiled-in defaults so any `None`
+/// (unset/legacy) field inherits the new firmware default while explicit values
+/// — including `Some(0)` for user-disabled `quick_tap_timeout` — are preserved.
+fn merge_morse_profile(stored: MorseProfile, defaults: MorseProfile) -> MorseProfile {
+    MorseProfile::new(
+        stored.unilateral_tap().or_else(|| defaults.unilateral_tap()),
+        stored.mode().or_else(|| defaults.mode()),
+        stored.hold_timeout_ms().or_else(|| defaults.hold_timeout_ms()),
+        stored.gap_timeout_ms().or_else(|| defaults.gap_timeout_ms()),
+    )
+    .with_enable_flow_tap(stored.enable_flow_tap().or_else(|| defaults.enable_flow_tap()))
+    .with_quick_tap_timeout_ms(stored.quick_tap_timeout_ms().or_else(|| defaults.quick_tap_timeout_ms()))
+}
 
 impl<F: AsyncNorFlash, const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_ENCODER: usize>
     Storage<F, ROW, COL, NUM_LAYER, NUM_ENCODER>
@@ -54,7 +69,8 @@ impl<F: AsyncNorFlash, const ROW: usize, const COL: usize, const NUM_LAYER: usiz
                 }
                 (StorageKey::BehaviorConfig, StorageValue::BehaviorConfig(c)) => {
                     behavior.morse.prior_idle_time = Duration::from_millis(c.prior_idle_time as u64);
-                    behavior.morse.default_profile = c.morse_default_profile;
+                    behavior.morse.default_profile =
+                        merge_morse_profile(c.morse_default_profile, behavior.morse.default_profile);
                     behavior.combo.timeout = Duration::from_millis(c.combo_timeout as u64);
                     behavior.one_shot.timeout = Duration::from_millis(c.one_shot_timeout as u64);
                     behavior.tap.tap_interval = c.tap_interval;
@@ -186,5 +202,69 @@ mod tests {
             assert_eq!(decoded.actions, morse.actions);
             assert_eq!(decoded.profile, morse.profile);
         }
+    }
+
+    #[test]
+    fn behavior_config_restore_merges_unset_fields_and_preserves_explicit_zero_quick_tap() {
+        use crate::config::{BehaviorConfig, StorageConfig};
+        use crate::keymap::KeymapData;
+        use crate::storage::{StorageItem, async_flash_wrapper};
+        use crate::test_support::{InMemoryFlash, test_block_on};
+        use rmk_types::action::KeyAction;
+
+        test_block_on(async {
+            let flash = InMemoryFlash::<65536, 4096, 4>::new();
+            let cfg = StorageConfig {
+                start_addr: 0,
+                num_sectors: 16,
+                clear_storage: false,
+                clear_layout: false,
+            };
+            let mut storage = Storage::<_, 1, 1, 1, 0>::new(async_flash_wrapper(flash.clone()), &cfg).await;
+
+            // 1. Legacy flash record with quick_tap_timeout_ms = None (bit 45 unset)
+            let legacy_profile = MorseProfile::new(Some(true), Some(MorseMode::PermissiveHold), Some(180), Some(190));
+            assert_eq!(legacy_profile.quick_tap_timeout_ms(), None);
+            let mut stored_behavior = BehaviorConfig::default();
+            stored_behavior.morse.default_profile = legacy_profile;
+            storage
+                .put(StorageItem::BehaviorConfig((&stored_behavior).into()))
+                .await
+                .unwrap();
+
+            // Restoring into new firmware whose compiled-in default sets quick_tap_timeout = 150ms
+            // and enable_flow_tap = Some(false) must inherit those unset fields while keeping stored ones.
+            let mut data = KeymapData::new([[[KeyAction::No]]]);
+            let mut restored = BehaviorConfig::default();
+            restored.morse.default_profile = MorseProfile::new(
+                Some(false),
+                Some(MorseMode::Normal),
+                Some(200),
+                Some(200),
+            )
+            .with_enable_flow_tap(Some(false))
+            .with_quick_tap_timeout_ms(Some(150));
+
+            storage.read_keymap(&mut data, &mut restored).await.unwrap();
+            assert_eq!(restored.morse.default_profile.unilateral_tap(), Some(true));
+            assert_eq!(restored.morse.default_profile.mode(), Some(MorseMode::PermissiveHold));
+            assert_eq!(restored.morse.default_profile.hold_timeout_ms(), Some(180));
+            assert_eq!(restored.morse.default_profile.gap_timeout_ms(), Some(190));
+            assert_eq!(restored.morse.default_profile.enable_flow_tap(), Some(false));
+            assert_eq!(restored.morse.default_profile.quick_tap_timeout_ms(), Some(150));
+
+            // 2. Explicit user-disabled quick_tap_timeout = Some(0) must NOT be overwritten by 150ms!
+            stored_behavior.morse.default_profile = legacy_profile.with_quick_tap_timeout_ms(Some(0));
+            storage
+                .put(StorageItem::BehaviorConfig((&stored_behavior).into()))
+                .await
+                .unwrap();
+
+            let mut restored_disabled = BehaviorConfig::default();
+            restored_disabled.morse.default_profile =
+                MorseProfile::const_default().with_quick_tap_timeout_ms(Some(150));
+            storage.read_keymap(&mut data, &mut restored_disabled).await.unwrap();
+            assert_eq!(restored_disabled.morse.default_profile.quick_tap_timeout_ms(), Some(0));
+        });
     }
 }

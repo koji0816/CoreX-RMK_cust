@@ -14,6 +14,10 @@ use rmk::macros::processor;
 use rmk::processor::{PollingProcessor, Processor};
 
 pub const SENSOR_COUNT: usize = if cfg!(all(feature = "raytac-r-a14", not(feature = "encoder-fpc-port1"))) { 2 } else { 1 };
+/// Keep PAW3222 in Sleep1-only (~32ms optical wake) after recent ball motion,
+/// then re-enable Sleep2 (~15-25 uA) during pure typing or idle periods.
+const BALL_SLEEP1_WINDOW: Duration = Duration::from_secs(20);
+const UNFRAMED_INTER_CMD_US: u32 = 30;
 
 /// One registration keeps board-specific pins inside the initializer's cfg
 /// blocks. Each sensor still owns its IRQ wait, sleep subscription and retry
@@ -114,6 +118,8 @@ pub struct Paw3222<'a> {
     attempts: u8,
     polls: u32,
     sleeping: bool,
+    sleep2_enabled: bool,
+    sleep2_deadline: Option<Instant>,
     schedule: MotionSchedule,
 }
 impl<'a> Paw3222<'a> {
@@ -145,33 +151,74 @@ impl<'a> Paw3222<'a> {
             attempts: 0,
             polls: 0,
             sleeping: false,
+            sleep2_enabled: true,
+            sleep2_deadline: None,
             schedule: MotionSchedule::new(embassy_time::TICK_HZ),
         }
     }
     fn port(&self) -> &'static str {
         if self.device_id == 0 || cfg!(feature="raytac-l-rev1") { "J4" } else { "J3" }
     }
-    fn set_sleep2_enabled(&mut self, enable_sleep2: bool) {
+    fn inter_cmd_delay(&mut self) {
+        if !SensorWire::FRAMED {
+            self.bus.0.delay_us(UNFRAMED_INTER_CMD_US);
+        }
+    }
+    fn set_sleep2_enabled(&mut self, enable_sleep2: bool) -> bool {
+        if self.bus.read(0x00) != 0x30 {
+            return false;
+        }
+        self.inter_cmd_delay();
         self.bus.write(0x09, 0x5a);
+        self.inter_cmd_delay();
         let op = self.bus.read(0x05);
+        self.inter_cmd_delay();
+        if op == 0xff {
+            self.bus.write(0x09, 0x00);
+            self.inter_cmd_delay();
+            return false;
+        }
         let next = if enable_sleep2 {
             op | 0x18
         } else {
             (op & !0x18) | 0x08
         };
-        self.bus.write(0x05, next);
+        if next != op {
+            self.bus.write(0x05, next);
+            self.inter_cmd_delay();
+        }
         self.bus.write(0x09, 0x00);
+        self.inter_cmd_delay();
+        self.sleep2_enabled = enable_sleep2;
+        true
+    }
+    fn maybe_reenable_sleep2(&mut self, now: Instant) {
+        let Some(deadline) = self.sleep2_deadline else {
+            return;
+        };
+        if now < deadline {
+            return;
+        }
+        if self.sleep2_enabled || self.set_sleep2_enabled(true) {
+            self.sleep2_deadline = None;
+        } else {
+            // Transient bus glitch: back off instead of spin-looping at `deadline`.
+            self.sleep2_deadline = Some(now + Duration::from_secs(5));
+        }
     }
     async fn on_sleep_state_event(&mut self, event: SleepStateEvent) {
-        let changed = self.sleeping != event.0;
         self.sleeping = event.0;
         // Keep rest modes, power and motion detection alive. A carrier can
         // strap NCS LOW, making recovery from forced power-down unreliable.
         // A normal wake must NOT reset the sensor or drain its first movement.
-        // Keep Sleep1 only while awake (~32ms optical wake) and enable Sleep2
-        // (~512ms) only when the keyboard enters idle sleep.
-        if changed && self.ready {
-            self.set_sleep2_enabled(self.sleeping);
+        // Sleep1-only (~32ms optical wake) is gated on recent ball motion
+        // (`BALL_SLEEP1_WINDOW`), not keyboard typing; entering keyboard sleep
+        // immediately restores Sleep2 (~15-25 uA).
+        if self.sleeping {
+            self.sleep2_deadline = None;
+            if self.ready && !self.sleep2_enabled {
+                let _ = self.set_sleep2_enabled(true);
+            }
         }
         log::info!(
             "PAW3222 {} {}: motion IRQ armed, sensor power retained", self.port(),
@@ -218,7 +265,8 @@ impl<'a> Paw3222<'a> {
                 self.bus.write(0x06, cfg | 0x80);
                 Timer::after_millis(2).await;
             }
-            self.set_sleep2_enabled(self.sleeping);
+            self.sleep2_deadline = None;
+            let _ = self.set_sleep2_enabled(true);
             for reg in [0x02, 0x03, 0x04, 0x12] {
                 let _ = self.bus.read(reg);
             }
@@ -238,6 +286,8 @@ impl<'a> Paw3222<'a> {
         let status = self.bus.read(0x02);
         if status == 0xff && self.bus.read(0x00) != 0x30 {
             self.ready = false;
+            self.sleep2_deadline = None;
+            self.sleep2_enabled = true;
             self.attempts = 0;
             self.retry_at = Instant::now() + embassy_time::Duration::from_millis(100);
             log::warn!("PAW3222 {} lost valid ID; motion suppressed until reinitialization", self.port());
@@ -250,6 +300,12 @@ impl<'a> Paw3222<'a> {
         let dy = (self.bus.read(0x04) as i8) as i16;
         if dx == 0 && dy == 0 {
             return;
+        }
+        // Keep Sleep1-only (~32ms wake) active for BALL_SLEEP1_WINDOW after
+        // actual ball movement, rather than during pure typing sessions.
+        self.sleep2_deadline = Some(Instant::now() + BALL_SLEEP1_WINDOW);
+        if self.sleep2_enabled {
+            let _ = self.set_sleep2_enabled(false);
         }
         // Publish raw counts. The output controller selects the mode and
         // applies gain once, so a queued layer change cannot reinterpret
@@ -308,11 +364,14 @@ impl PollingProcessor for Paw3222<'_> {
                 }
                 continue;
             }
+            let now = Instant::now();
+            self.maybe_reenable_sleep2(now);
             let pending = self.schedule.wait(
-                Instant::now().as_ticks(),
+                now.as_ticks(),
                 self.sleeping,
                 self.motion.is_low(),
             );
+            let sleep2_deadline = self.sleep2_deadline;
             let wait = async {
                 match pending {
                     Wait::Until(deadline) => {
@@ -320,12 +379,23 @@ impl PollingProcessor for Paw3222<'_> {
                         false // Recheck IRQ after pacing; no need to read if HIGH.
                     }
                     Wait::MotionOrHealth { deadline } => {
-                        let _ = select(
+                        let mut wake_at = Instant::from_ticks(deadline);
+                        let mut sleep2_due = false;
+                        if let Some(s2) = sleep2_deadline {
+                            if s2 < wake_at {
+                                wake_at = s2;
+                                sleep2_due = true;
+                            }
+                        }
+                        match select(
                             self.motion.wait_for_low(),
-                            Timer::at(Instant::from_ticks(deadline)),
+                            Timer::at(wake_at),
                         )
-                        .await;
-                        true
+                        .await
+                        {
+                            Either::First(()) => true,
+                            Either::Second(()) => !sleep2_due,
+                        }
                     }
                     Wait::Read => true,
                 }

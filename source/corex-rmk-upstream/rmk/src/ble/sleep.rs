@@ -29,6 +29,19 @@ static KEYS_HELD: AtomicBool = AtomicBool::new(false);
 /// - `false`: activity — wake up, or restart the idle timeout
 static SLEEP_INPUT: Signal<crate::RawMutex, bool> = Signal::new();
 
+/// Signaled whenever [`SLEEPING_STATE`] transitions to `false` (awake), and
+/// reset on transition to `true` (asleep) so stale wakes never short-circuit
+/// a subsequent sleep wait.
+static WAKE_SIGNAL: Signal<crate::RawMutex, ()> = Signal::new();
+
+/// Wait until the keyboard wakes from sleep. Returns immediately if already awake.
+pub(crate) async fn wait_for_wake() {
+    if !SLEEPING_STATE.load(Ordering::Acquire) {
+        return;
+    }
+    WAKE_SIGNAL.wait().await;
+}
+
 /// Report keyboard activity: wake the keyboard up, or restart the idle timeout
 /// when it's already awake.
 pub(crate) fn report_activity() {
@@ -86,6 +99,7 @@ async fn manage_sleep_state(idle_timeout: Duration) -> ! {
             }
         }
         info!("Entering sleep mode");
+        WAKE_SIGNAL.reset();
         SLEEPING_STATE.store(true, Ordering::Release);
         crate::input_device::pointing::gesture::cancel();
         #[cfg(feature = "corex_p8")]
@@ -97,6 +111,7 @@ async fn manage_sleep_state(idle_timeout: Duration) -> ! {
 
         info!("Waking up from sleep mode due to activity");
         SLEEPING_STATE.store(false, Ordering::Release);
+        WAKE_SIGNAL.signal(());
         publish_event(SleepStateEvent::new(false));
     }
 }
@@ -313,6 +328,43 @@ mod tests {
             report_activity();
             Timer::after_millis(10).await;
             assert!(!sleeping());
+        });
+    }
+
+    #[test]
+    fn stale_wake_signal_is_cleared_before_next_sleep() {
+        with_sleep_manager(async {
+            // Cycle 1: sleep then wake with no waiter -> WAKE_SIGNAL was signaled.
+            request_sleep();
+            Timer::after_millis(10).await;
+            assert!(sleeping());
+            report_activity();
+            Timer::after_millis(10).await;
+            assert!(!sleeping());
+
+            // Cycle 2: sleep again -> WAKE_SIGNAL must be reset so wait_for_wake blocks.
+            request_sleep();
+            Timer::after_millis(10).await;
+            assert!(sleeping());
+            let timed_out = matches!(
+                select(wait_for_wake(), Timer::after_millis(50)).await,
+                Either::Second(())
+            );
+            assert!(
+                timed_out,
+                "stale wake signal must not short-circuit next sleep"
+            );
+
+            // Activity wakes wait_for_wake immediately.
+            let wake_trigger = async {
+                Timer::after_millis(20).await;
+                report_activity();
+                core::future::pending::<()>().await;
+            };
+            let started = embassy_time::Instant::now();
+            select(wait_for_wake(), wake_trigger).await;
+            assert!(!sleeping());
+            assert!(started.elapsed() < Duration::from_millis(50));
         });
     }
 }

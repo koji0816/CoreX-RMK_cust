@@ -172,7 +172,15 @@ pub(crate) async fn process_vial<'a>(
                     };
                 }
                 SettingKey::PriorIdleTime => {
-                    let prior_idle_time = ctx.morse_prior_idle_time().as_millis() as u16;
+                    let enabled = ctx
+                        .morse_default_profile()
+                        .enable_flow_tap()
+                        .unwrap_or_else(|| ctx.keymap.morse_enable_flow_tap());
+                    let prior_idle_time = if enabled {
+                        ctx.morse_prior_idle_time().as_millis() as u16
+                    } else {
+                        0
+                    };
                     LittleEndian::write_u16(&mut report.input_data[1..3], prior_idle_time);
                 }
             }
@@ -255,11 +263,7 @@ pub(crate) async fn process_vial<'a>(
                 }
                 SettingKey::PriorIdleTime => {
                     let prior_idle_time = u16::from_le_bytes([report.output_data[4], report.output_data[5]]);
-                    let _ = ctx.set_morse_prior_idle_time(prior_idle_time).await;
-                    let new_profile = ctx
-                        .morse_default_profile()
-                        .with_enable_flow_tap(Some(prior_idle_time > 0));
-                    let _ = ctx.set_morse_default_profile(new_profile).await;
+                    let _ = ctx.set_morse_flow_tap(prior_idle_time).await;
                 }
             }
         }
@@ -506,6 +510,26 @@ mod tests {
         #[cfg(feature = "host_lock")]
         let locker = super::super::lock::VialLock::new(&[], &keymap, true);
 
+        let run_get = || -> u16 {
+            let mut output_data = [0u8; 32];
+            output_data[0] = 0xFE; // ViaCommand::Vial
+            output_data[1] = 0x0A; // VialCommand::GetBehaviorSetting
+            LittleEndian::write_u16(&mut output_data[2..4], 0x1B); // SettingKey::PriorIdleTime
+            let mut report = ViaReport {
+                input_data: output_data,
+                output_data,
+            };
+            block_on(process_vial(
+                &mut report,
+                &vial_config,
+                #[cfg(feature = "host_lock")]
+                &locker,
+                &ctx,
+            ));
+            assert_eq!(report.input_data[0], 0);
+            LittleEndian::read_u16(&report.input_data[1..3])
+        };
+
         let run_set = |ms: u16| {
             let mut output_data = [0u8; 32];
             output_data[0] = 0xFE; // ViaCommand::Vial
@@ -528,22 +552,28 @@ mod tests {
             ));
         };
 
-        // Initially flow tap is unset in default profile
+        // Initially flow tap is disabled even though prior_idle_time defaults to 120ms ->
+        // GetBehaviorSetting(PriorIdleTime) must report 0 (not 120).
         assert_eq!(ctx.morse_default_profile().enable_flow_tap(), None);
+        assert!(ctx.morse_prior_idle_time().as_millis() > 0);
+        assert_eq!(run_get(), 0);
 
         // Setting 0 disables flow tap
         run_set(0);
         assert_eq!(ctx.morse_prior_idle_time().as_millis(), 0);
         assert_eq!(ctx.morse_default_profile().enable_flow_tap(), Some(false));
+        assert_eq!(run_get(), 0);
 
         // Setting non-zero PriorIdleTime enables flow tap
         run_set(150);
         assert_eq!(ctx.morse_prior_idle_time().as_millis(), 150);
         assert_eq!(ctx.morse_default_profile().enable_flow_tap(), Some(true));
+        assert_eq!(run_get(), 150);
 
         // Setting back to 0 disables flow tap again
         run_set(0);
         assert_eq!(ctx.morse_prior_idle_time().as_millis(), 0);
         assert_eq!(ctx.morse_default_profile().enable_flow_tap(), Some(false));
+        assert_eq!(run_get(), 0);
     }
 }

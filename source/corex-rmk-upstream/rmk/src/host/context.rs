@@ -232,8 +232,24 @@ impl<'a> KeyboardContext<'a> {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub async fn set_morse_prior_idle_time(&self, ms: u16) -> Result<(), ()> {
         self.keymap.set_morse_prior_idle_time(Duration::from_millis(ms as u64));
+        #[cfg(feature = "storage")]
+        store(StorageItem::BehaviorConfig(self.keymap.behavior_snapshot())).await?;
+        Ok(())
+    }
+
+    /// Atomically update `prior_idle_time` and `default_profile.enable_flow_tap`
+    /// and persist `StorageItem::BehaviorConfig` in a single flash write.
+    pub async fn set_morse_flow_tap(&self, prior_idle_time: u16) -> Result<(), ()> {
+        self.keymap
+            .set_morse_prior_idle_time(Duration::from_millis(prior_idle_time as u64));
+        let new_profile = self
+            .keymap
+            .morse_default_profile()
+            .with_enable_flow_tap(Some(prior_idle_time > 0));
+        self.keymap.set_morse_default_profile(new_profile);
         #[cfg(feature = "storage")]
         store(StorageItem::BehaviorConfig(self.keymap.behavior_snapshot())).await?;
         Ok(())

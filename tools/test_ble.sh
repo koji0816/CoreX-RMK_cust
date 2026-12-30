@@ -35,10 +35,12 @@ exe = executables[0]
 names = [line.removesuffix(': test') for line in
          subprocess.check_output([exe, '--list', '--format', 'terse'], text=True).splitlines()
          if line.endswith(': test')]
-prefixes = ('ble::battery_service::', 'ble::report_writer::', 'ble::ble_server::tests::', 'ble::tests::', 'usb::', 'ble::sleep::tests::',
-            'split::', 'keyboard::tests::', 'keyboard::mouse::', 'keyboard::os_mode::',
-            'keyboard::auto_mouse_layer::', 'keyboard::test::', 'host::via::', 'host::lock::', 'state::tests::',
-            'input_device::pointing::', 'input_device::rotary_encoder::', 'keymap::', 'storage::factory_reset_tests::')
+prefixes = ('ble::adv::', 'ble::battery_service::', 'ble::host::vial::', 'ble::report_writer::',
+            'ble::ble_server::tests::', 'ble::tests::', 'usb::', 'ble::sleep::tests::',
+            'split::', 'keyboard::tests::', 'keyboard::combo::', 'keyboard::mouse::', 'keyboard::os_mode::',
+            'keyboard::auto_mouse_layer::', 'keyboard::test::', 'host::storage::', 'host::via::', 'host::lock::',
+            'state::tests::', 'input_device::battery::', 'input_device::pointing::',
+            'input_device::rotary_encoder::', 'keymap::', 'storage::')
 selected = [name for name in names if name.startswith(prefixes)]
 assert selected, 'No host regression tests selected'
 for name in selected:

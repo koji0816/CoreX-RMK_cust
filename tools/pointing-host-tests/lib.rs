@@ -835,4 +835,52 @@ mod ports {
         });
     }
 
+    #[test]
+    fn pending_hold_travel_resets_across_separate_taps() {
+        let mut fixture = Fixture::new();
+        let keymap = fixture.keymap();
+        let mut keyboard = Keyboard::new(&keymap);
+        let mut controller = PointingModeController::<2>::new(&keymap);
+        block_on(async {
+            // Tap 1 of LT(3, I) at (0, 4): accumulate 5 counts of incidental jitter (< 8).
+            keyboard.process_inner(KeyboardEvent::key(0, 4, true)).await;
+            assert!(rmk::keyboard::has_pending_pointing_hold());
+            let gen1 = rmk::keyboard::pending_pointing_hold_generation();
+            USB_REPORT_CHANNEL.clear();
+            motion(&mut controller, 0, 5, 0).await;
+            no_report();
+            assert_eq!(keymap.active_layer(), 0);
+
+            // Release LT(3, I) as a normal tap (no LayerChangeEvent and no ball motion while released).
+            keyboard.process_inner(KeyboardEvent::key(0, 4, false)).await;
+            assert!(!rmk::keyboard::has_pending_pointing_hold());
+            USB_REPORT_CHANNEL.clear();
+            Timer::after(Duration::from_millis(200)).await;
+
+            // Tap 2 of LT(3, I): generation must advance and reset pending_hold_travel to 0,
+            // so 4 counts of jitter (which would sum to 5 + 4 = 9 >= 8 if leaked) must NOT wake hold.
+            keyboard.process_inner(KeyboardEvent::key(0, 4, true)).await;
+            assert!(rmk::keyboard::has_pending_pointing_hold());
+            assert_ne!(rmk::keyboard::pending_pointing_hold_generation(), gen1);
+            motion(&mut controller, 0, 4, 0).await;
+            no_report();
+            select(keyboard.run(), Timer::after(Duration::from_millis(20))).await;
+            assert_eq!(
+                keymap.active_layer(),
+                0,
+                "residual jitter from prior tap must not trigger hold on next tap"
+            );
+            assert!(rmk::keyboard::has_pending_pointing_hold());
+
+            // 4 more counts within the same hold reaches 4 + 4 = 8 and resolves to Layer 3.
+            motion(&mut controller, 0, 4, 0).await;
+            select(keyboard.run(), Timer::after(Duration::from_millis(20))).await;
+            assert_eq!(keymap.active_layer(), 3);
+            assert!(!rmk::keyboard::has_pending_pointing_hold());
+
+            keyboard.process_inner(KeyboardEvent::key(0, 4, false)).await;
+            assert_eq!(keymap.active_layer(), 0);
+        });
+    }
+
 }

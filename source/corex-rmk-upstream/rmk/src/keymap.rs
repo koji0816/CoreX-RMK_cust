@@ -798,8 +798,12 @@ impl<'a> KeyMap<'a> {
         let mut inner = self.inner.borrow_mut();
         let prev = inner.mouse_buttons;
         inner.mouse_buttons = buttons;
-        if (buttons & !prev) & 0x07 != 0 {
+        let prev_primary = prev & 0x07;
+        let next_primary = buttons & 0x07;
+        if prev_primary == 0 && next_primary != 0 {
             inner.last_mouse_press = Some(Instant::now());
+        } else if next_primary == 0 {
+            inner.last_mouse_press = None;
         }
     }
 
@@ -1212,19 +1216,40 @@ mod test {
             keymap.set_mouse_buttons(0x01);
             assert_eq!(keymap.last_mouse_press(), Some(t1));
 
-            // Releasing MB1 (1 -> 0) must not overwrite the stamp.
+            // Chording MB2 while MB1 is already held must NOT overwrite the stamp (no mid-drag re-freeze).
             Timer::after_millis(10).await;
-            keymap.set_mouse_buttons(0x00);
+            keymap.set_mouse_buttons(0x03);
             assert_eq!(keymap.last_mouse_press(), Some(t1));
 
-            // Pressing MB2 or MB3 (0 -> 1) produces a fresh stamp.
+            // Releasing MB1 while MB2 remains held preserves the stamp.
+            Timer::after_millis(10).await;
+            keymap.set_mouse_buttons(0x02);
+            assert_eq!(keymap.last_mouse_press(), Some(t1));
+
+            // Releasing the last primary button (MB1..=MB3 -> 0) clears the stamp immediately.
+            Timer::after_millis(10).await;
+            keymap.set_mouse_buttons(0x00);
+            assert_eq!(keymap.last_mouse_press(), None);
+
+            // Pressing MB2 from zero primary buttons produces a fresh stamp.
             Timer::after_millis(10).await;
             keymap.set_mouse_buttons(0x02);
             let t2 = keymap.last_mouse_press().expect("MB2 press must stamp");
             assert!(t2 > t1);
 
+            // Chording MB3 while MB2 is held must NOT overwrite t2.
             Timer::after_millis(10).await;
-            keymap.set_mouse_buttons(0x06); // MB2 held + MB3 pressed
+            keymap.set_mouse_buttons(0x06);
+            assert_eq!(keymap.last_mouse_press(), Some(t2));
+
+            // Releasing all primary buttons (even if MB4 stays held) clears the stamp.
+            Timer::after_millis(10).await;
+            keymap.set_mouse_buttons(0x08);
+            assert_eq!(keymap.last_mouse_press(), None);
+
+            // Pressing MB3 while MB4 is held (primary 0 -> non-zero) stamps fresh t3.
+            Timer::after_millis(10).await;
+            keymap.set_mouse_buttons(0x0C);
             let t3 = keymap.last_mouse_press().expect("MB3 press must stamp");
             assert!(t3 > t2);
         });

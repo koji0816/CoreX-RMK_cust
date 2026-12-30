@@ -465,7 +465,7 @@ impl MotionAccumulator {
             self.remainder_x = 0;
             0
         } else {
-            let total_x = self.remainder_x.saturating_add(dx * ratio_x.0 as i16);
+            let total_x = self.remainder_x.saturating_add(dx.saturating_mul(ratio_x.0 as i16));
             let out = total_x / ratio_x.1 as i16;
             self.remainder_x = total_x - out * ratio_x.1 as i16;
             out
@@ -475,7 +475,7 @@ impl MotionAccumulator {
             self.remainder_y = 0;
             0
         } else {
-            let total_y = self.remainder_y.saturating_add(dy * ratio_y.0 as i16);
+            let total_y = self.remainder_y.saturating_add(dy.saturating_mul(ratio_y.0 as i16));
             let out = total_y / ratio_y.1 as i16;
             self.remainder_y = total_y - out * ratio_y.1 as i16;
             out
@@ -491,7 +491,7 @@ impl MotionAccumulator {
             self.remainder_x = 0;
             0
         } else {
-            let total_x = self.remainder_x.saturating_add(dx * ratio_x.0 as i16);
+            let total_x = self.remainder_x.saturating_add(dx.saturating_mul(ratio_x.0 as i16));
             let out = total_x / ratio_x.1 as i16;
             self.remainder_x = total_x;
             out
@@ -501,7 +501,7 @@ impl MotionAccumulator {
             self.remainder_y = 0;
             0
         } else {
-            let total_y = self.remainder_y.saturating_add(dy * ratio_y.0 as i16);
+            let total_y = self.remainder_y.saturating_add(dy.saturating_mul(ratio_y.0 as i16));
             let out = total_y / ratio_y.1 as i16;
             self.remainder_y = total_y;
             out
@@ -763,7 +763,11 @@ impl<'a> PointingProcessor<'a> {
         self.broken_out = false;
     }
 
-    /// Returns `true` when `(dx, dy)` should be suppressed as click-press tremor.
+    /// Filters `(dx, dy)` during the click-press micro-jitter stabilization window.
+    ///
+    /// Returns `None` while motion stays below `breakout_px`, `Some((flushed_x, flushed_y))`
+    /// (clamped to `i16`) on the breakout frame so drags do not lose their initial pixels,
+    /// and `Some((dx, dy))` outside the window or after breakout.
     fn should_freeze_click(
         &mut self,
         press_stamp: Option<Instant>,
@@ -771,12 +775,12 @@ impl<'a> PointingProcessor<'a> {
         dx: i16,
         dy: i16,
         breakout_px: i32,
-    ) -> bool {
+    ) -> Option<(i16, i16)> {
         let Some(stamp) = press_stamp else {
-            return false;
+            return Some((dx, dy));
         };
         if now.saturating_duration_since(stamp) >= CLICK_FREEZE_WINDOW {
-            return false;
+            return Some((dx, dy));
         }
         if self.freeze_stamp != Some(stamp) {
             self.freeze_stamp = Some(stamp);
@@ -785,15 +789,19 @@ impl<'a> PointingProcessor<'a> {
             self.broken_out = false;
         }
         if self.broken_out {
-            return false;
+            return Some((dx, dy));
         }
         self.freeze_x = self.freeze_x.saturating_add(i32::from(dx));
         self.freeze_y = self.freeze_y.saturating_add(i32::from(dy));
         if self.freeze_x.abs().max(self.freeze_y.abs()) >= breakout_px {
             self.broken_out = true;
-            false
+            let flush_x = self.freeze_x.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+            let flush_y = self.freeze_y.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+            self.freeze_x = 0;
+            self.freeze_y = 0;
+            Some((flush_x, flush_y))
         } else {
-            true
+            None
         }
     }
 
@@ -862,15 +870,15 @@ impl<'a> PointingProcessor<'a> {
                         if out_x == 0 && out_y == 0 {
                             return;
                         }
-                        if self.should_freeze_click(
+                        let Some((out_x, out_y)) = self.should_freeze_click(
                             self.keymap.last_mouse_press(),
                             Instant::now(),
                             out_x,
                             out_y,
                             CLICK_FREEZE_BREAKOUT_CURSOR,
-                        ) {
+                        ) else {
                             return;
-                        }
+                        };
                         MouseReport {
                             buttons,
                             x: out_x,
@@ -931,15 +939,15 @@ impl<'a> PointingProcessor<'a> {
                         }
                         let out_x = if sniper_config.invert_x { -sx } else { sx };
                         let out_y = if sniper_config.invert_y { -sy } else { sy };
-                        if self.should_freeze_click(
+                        let Some((out_x, out_y)) = self.should_freeze_click(
                             self.keymap.last_mouse_press(),
                             Instant::now(),
                             out_x,
                             out_y,
                             CLICK_FREEZE_BREAKOUT_SNIPER,
-                        ) {
+                        ) else {
                             return;
-                        }
+                        };
                         MouseReport {
                             buttons,
                             x: out_x,
@@ -2904,12 +2912,12 @@ mod tests {
             processor.on_pointing_event(motion(3, 1)).await;
             assert!(USB_REPORT_CHANNEL.try_receive().is_err());
 
-            // Deliberate drag crosses 6px (freeze_x = 5 + 1 = 6) -> breaks out and emits.
+            // Deliberate drag crosses 6px (freeze_x = 5 + 1 = 6) -> breaks out and flushes accumulated delta.
             processor.on_pointing_event(motion(1, 0)).await;
             let Report::MouseReport(r1) = USB_REPORT_CHANNEL.try_receive().unwrap() else {
                 panic!("expected MouseReport");
             };
-            assert_eq!((r1.x, r1.y, r1.buttons), (1, 0, 0x01));
+            assert_eq!((r1.x, r1.y, r1.buttons), (6, 0, 0x01));
 
             // Subsequent motion during the same press passes through immediately.
             processor.on_pointing_event(motion(1, 0)).await;
@@ -2918,9 +2926,31 @@ mod tests {
             };
             assert_eq!((r2.x, r2.y), (1, 0));
 
+            // Chorded MB2 while MB1 is already dragged must NOT re-freeze cursor motion.
+            Timer::after_millis(10).await;
+            keymap.set_mouse_buttons(0x03);
+            processor.on_pointing_event(motion(1, 0)).await;
+            let Report::MouseReport(r_chord) = USB_REPORT_CHANNEL.try_receive().unwrap() else {
+                panic!("expected MouseReport");
+            };
+            assert_eq!((r_chord.x, r_chord.y, r_chord.buttons), (1, 0, 0x03));
+
+            // Releasing all buttons immediately clears click-freeze (no post-release freeze).
+            keymap.set_mouse_buttons(0x00);
+            Timer::after_millis(10).await;
+            keymap.set_mouse_buttons(0x01);
+            processor.on_pointing_event(motion(2, 0)).await;
+            assert!(USB_REPORT_CHANNEL.try_receive().is_err());
+            Timer::after_millis(25).await; // still well inside 85ms window
+            keymap.set_mouse_buttons(0x00);
+            processor.on_pointing_event(motion(1, 0)).await;
+            let Report::MouseReport(r_rel) = USB_REPORT_CHANNEL.try_receive().unwrap() else {
+                panic!("expected MouseReport");
+            };
+            assert_eq!((r_rel.x, r_rel.y, r_rel.buttons), (1, 0, 0x00));
+
             // Second click (double-click) creates a fresh stamp and re-stabilizes.
             Timer::after_millis(10).await;
-            keymap.set_mouse_buttons(0x00);
             keymap.set_mouse_buttons(0x01);
             processor.on_pointing_event(motion(3, 2)).await;
             assert!(USB_REPORT_CHANNEL.try_receive().is_err());
@@ -2980,12 +3010,12 @@ mod tests {
             processor.on_pointing_event(motion(4, 0)).await;
             assert!(USB_REPORT_CHANNEL.try_receive().is_err());
 
-            // +1px scaled output (2 raw / 2) reaches 3px -> breaks out and emits.
+            // +1px scaled output (2 raw / 2) reaches 3px -> breaks out and flushes all 3px.
             processor.on_pointing_event(motion(2, 0)).await;
             let Report::MouseReport(r) = USB_REPORT_CHANNEL.try_receive().unwrap() else {
                 panic!("expected MouseReport");
             };
-            assert_eq!((r.x, r.y), (1, 0));
+            assert_eq!((r.x, r.y), (3, 0));
 
             // reset_state clears freeze tracking cleanly.
             processor.reset_state();
@@ -2994,5 +3024,18 @@ mod tests {
             assert_eq!(processor.freeze_y, 0);
             assert!(!processor.broken_out);
         });
+    }
+
+    #[test]
+    fn test_motion_accumulator_saturating_mul_prevents_overflow() {
+        let mut acc = MotionAccumulator::default();
+        let (ox, oy) = acc.accumulate(i16::MAX, i16::MIN, (255, 2), (255, 2));
+        assert_eq!(ox, i16::MAX / 2);
+        assert_eq!(oy, i16::MIN / 2);
+
+        let mut acc_p = MotionAccumulator::default();
+        let (px, py) = acc_p.accumulate_persistent(i16::MAX, i16::MIN, (255, 2), (255, 2));
+        assert_eq!(px, i16::MAX / 2);
+        assert_eq!(py, i16::MIN / 2);
     }
 }

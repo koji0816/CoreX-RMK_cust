@@ -25,15 +25,28 @@ pub struct Remote<'a> {
     scale:crate::paw_wire::Scale,
     last:Option<(PointingMode,i32)>,
     pending_hold_travel:u16,
+    pending_hold_gen:u32,
 }
 impl<'a> Remote<'a> {
     pub fn new(map:&'a KeyMap<'a>)->Self{
         link::settings(trackpad::codes(map,PAD));
         Self{map,ball:PointingProcessor::new(map,PointingProcessorConfig{device_id:link::BALL,..Default::default()}),
             pad:PointingProcessor::new(map,PointingProcessorConfig{device_id:link::CURSOR,..Default::default()}),
-            scale:Default::default(),last:None,pending_hold_travel:0}
+            scale:Default::default(),last:None,pending_hold_travel:0,
+            pending_hold_gen:rmk::keyboard::pending_pointing_hold_generation()}
+    }
+    fn sync_pending_hold(&mut self){
+        let generation=rmk::keyboard::pending_pointing_hold_generation();
+        if self.pending_hold_gen!=generation {
+            self.pending_hold_gen=generation;
+            self.pending_hold_travel=0;
+        }
+        if !rmk::keyboard::has_pending_pointing_hold() {
+            self.pending_hold_travel=0;
+        }
     }
     fn maybe_wake_pending_hold(&mut self,x:i16,y:i16)->bool{
+        self.sync_pending_hold();
         if rmk::keyboard::has_pending_pointing_hold() {
             self.pending_hold_travel=self.pending_hold_travel
                 .saturating_add(x.unsigned_abs())
@@ -50,9 +63,7 @@ impl<'a> Remote<'a> {
     }
     pub fn sync(&self){link::settings(trackpad::codes(self.map,PAD));}
     pub fn refresh_mode(&mut self)->(PointingMode,i32){
-        if !rmk::keyboard::has_pending_pointing_hold() {
-            self.pending_hold_travel=0;
-        }
+        self.sync_pending_hold();
         let read=|row|match self.map.action_at_pos(9,row,6) {
             KeyAction::Single(Action::User(id))=>Some(id),_=>None};
         let t=crate::tuning_values::Tuning::from_ids([read(1),read(3)]);

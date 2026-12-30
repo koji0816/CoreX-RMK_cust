@@ -14,11 +14,11 @@ use crate::hid::MouseReport;
 
 /// Result of processing a mouse key event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MouseAction {
-    /// Send report.
-    SendReport,
+pub enum MouseAction {
     /// No report needed.
     None,
+    /// Send the carried delta/button report.
+    SendReport(MouseReport),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,7 +228,7 @@ impl MouseState {
         config: &MouseKeyConfig,
     ) -> MouseAction {
         if let Ok(category) = MouseCategory::try_from(key) {
-            let mut enc_wheel_mult: i16 = 1;
+            let mut enc_wheel: Option<(Direction, i16)> = None;
             match category {
                 MouseCategory::Movement(direction) => {
                     // delay is only consumed on new-activation (false→true) inside update()
@@ -240,7 +240,8 @@ impl MouseState {
                     let delay = config.get_wheel_delay(self.wheel.repeat);
                     self.wheel.update(direction, pressed, delay);
                     if is_encoder && pressed {
-                        enc_wheel_mult = self.encoder_wheel_multiplier(direction, now);
+                        let mult = self.encoder_wheel_multiplier(direction, now);
+                        enc_wheel = Some((direction, mult));
                     }
                 }
                 MouseCategory::Accel(bit) => {
@@ -257,15 +258,36 @@ impl MouseState {
                     } else {
                         self.report.buttons &= !(1 << index);
                     }
-                    return MouseAction::SendReport;
+                    return MouseAction::SendReport(MouseReport {
+                        buttons: self.report.buttons,
+                        x: 0,
+                        y: 0,
+                        wheel: 0,
+                        pan: 0,
+                    });
                 }
             }
 
             let old_report = self.report;
             self.recalculate_report(config);
-            if enc_wheel_mult > 1 {
-                self.report.wheel = self.report.wheel.saturating_mul(enc_wheel_mult);
-                self.report.pan = self.report.pan.saturating_mul(enc_wheel_mult);
+            if let Some((dir, mult)) = enc_wheel {
+                match dir {
+                    Direction::Up | Direction::Down => {
+                        self.report.wheel = self
+                            .report
+                            .wheel
+                            .saturating_mul(mult)
+                            .clamp(i8::MIN as i16, i8::MAX as i16);
+                    }
+                    Direction::Left | Direction::Right => {
+                        self.report.pan = self
+                            .report
+                            .pan
+                            .saturating_mul(mult)
+                            .clamp(i8::MIN as i16, i8::MAX as i16);
+                    }
+                }
+                return MouseAction::SendReport(self.get_report());
             }
 
             if old_report != self.report {
@@ -282,7 +304,7 @@ impl MouseState {
                 {
                     return MouseAction::None;
                 }
-                MouseAction::SendReport
+                MouseAction::SendReport(self.get_report())
             } else {
                 MouseAction::None
             }
@@ -496,7 +518,7 @@ mod test {
         let action = state.process(HidKeyCode::MouseRight, true, &config);
         assert!(state.report.x > 0);
         assert_eq!(state.report.y, 0);
-        assert_eq!(action, MouseAction::SendReport);
+        assert_eq!(action, MouseAction::SendReport(state.get_report()));
     }
 
     #[test]
@@ -526,10 +548,10 @@ mod test {
     fn wheel_release_suppresses_zero_delta_report() {
         let mut state = MouseState::new();
         let config = default_config();
-        assert_eq!(
+        assert!(matches!(
             state.process(HidKeyCode::MouseWheelUp, true, &config),
-            MouseAction::SendReport
-        );
+            MouseAction::SendReport(r) if r.wheel < 0
+        ));
         assert!(state.report.wheel < 0);
         assert_eq!(
             state.process(HidKeyCode::MouseWheelUp, false, &config),
@@ -541,12 +563,18 @@ mod test {
         // Also suppresses zero-delta wheel release while a mouse button remains held.
         assert_eq!(
             state.process(HidKeyCode::MouseBtn1, true, &config),
-            MouseAction::SendReport
+            MouseAction::SendReport(MouseReport {
+                buttons: 1,
+                x: 0,
+                y: 0,
+                wheel: 0,
+                pan: 0,
+            })
         );
-        assert_eq!(
+        assert!(matches!(
             state.process(HidKeyCode::MouseWheelDown, true, &config),
-            MouseAction::SendReport
-        );
+            MouseAction::SendReport(r) if r.buttons == 1 && r.wheel > 0
+        ));
         assert_eq!(
             state.process(HidKeyCode::MouseWheelDown, false, &config),
             MouseAction::None
@@ -555,7 +583,13 @@ mod test {
         assert_eq!(state.report.wheel, 0);
         assert_eq!(
             state.process(HidKeyCode::MouseBtn1, false, &config),
-            MouseAction::SendReport
+            MouseAction::SendReport(MouseReport {
+                buttons: 0,
+                x: 0,
+                y: 0,
+                wheel: 0,
+                pan: 0,
+            })
         );
         assert_eq!(state.report.buttons, 0);
     }
@@ -566,10 +600,10 @@ mod test {
         let config = default_config();
         state.process(HidKeyCode::MouseRight, true, &config);
         state.process(HidKeyCode::MouseDown, true, &config);
-        assert_eq!(
+        assert!(matches!(
             state.process(HidKeyCode::MouseDown, false, &config),
-            MouseAction::SendReport
-        );
+            MouseAction::SendReport(r) if r.x > 0 && r.y == 0
+        ));
         assert!(state.report.x > 0);
         assert_eq!(state.report.y, 0);
         assert_eq!(
@@ -585,12 +619,24 @@ mod test {
         let config = default_config();
         assert_eq!(
             state.process(HidKeyCode::MouseBtn1, true, &config),
-            MouseAction::SendReport
+            MouseAction::SendReport(MouseReport {
+                buttons: 1,
+                x: 0,
+                y: 0,
+                wheel: 0,
+                pan: 0,
+            })
         );
         assert_eq!(state.report.buttons, 1);
         assert_eq!(
             state.process(HidKeyCode::MouseBtn1, false, &config),
-            MouseAction::SendReport
+            MouseAction::SendReport(MouseReport {
+                buttons: 0,
+                x: 0,
+                y: 0,
+                wheel: 0,
+                pan: 0,
+            })
         );
         assert_eq!(state.report.buttons, 0);
     }
@@ -921,7 +967,7 @@ mod test {
         let mut state = MouseState::new();
         let config = default_config();
         let action = state.process(HidKeyCode::MouseRight, true, &config);
-        assert_eq!(action, MouseAction::SendReport);
+        assert_eq!(action, MouseAction::SendReport(state.get_report()));
         assert!(state.movement.deadline.is_some());
     }
 
@@ -932,7 +978,7 @@ mod test {
         state.process(HidKeyCode::MouseRight, true, &config);
         let deadline_after_first = state.movement.deadline;
         let action = state.process(HidKeyCode::MouseDown, true, &config);
-        assert_eq!(action, MouseAction::SendReport);
+        assert_eq!(action, MouseAction::SendReport(state.get_report()));
         // Deadline unchanged — repeat was already running
         assert_eq!(state.movement.deadline, deadline_after_first);
     }
@@ -942,7 +988,7 @@ mod test {
         let mut state = MouseState::new();
         let config = default_config();
         let action = state.process(HidKeyCode::MouseWheelUp, true, &config);
-        assert_eq!(action, MouseAction::SendReport);
+        assert_eq!(action, MouseAction::SendReport(state.get_report()));
         assert!(state.wheel.deadline.is_some());
     }
 
@@ -951,7 +997,16 @@ mod test {
         let mut state = MouseState::new();
         let config = default_config();
         let action = state.process(HidKeyCode::MouseBtn1, true, &config);
-        assert_eq!(action, MouseAction::SendReport);
+        assert_eq!(
+            action,
+            MouseAction::SendReport(MouseReport {
+                buttons: 1,
+                x: 0,
+                y: 0,
+                wheel: 0,
+                pan: 0,
+            })
+        );
     }
 
     #[test]
@@ -1185,7 +1240,13 @@ mod test {
         // Detent 1: initial slow tick -> 1x
         assert_eq!(
             state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, true, at(1_000), &config),
-            MouseAction::SendReport
+            MouseAction::SendReport(MouseReport {
+                buttons: 0,
+                x: 0,
+                y: 0,
+                wheel: 1,
+                pan: 0,
+            })
         );
         assert_eq!(state.report.wheel, 1);
         assert_eq!(
@@ -1196,7 +1257,13 @@ mod test {
         // Detent 2: fast (< 55ms), streak=2 -> 2x
         assert_eq!(
             state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, true, at(1_040), &config),
-            MouseAction::SendReport
+            MouseAction::SendReport(MouseReport {
+                buttons: 0,
+                x: 0,
+                y: 0,
+                wheel: 2,
+                pan: 0,
+            })
         );
         assert_eq!(state.report.wheel, 2);
         assert_eq!(
@@ -1207,7 +1274,13 @@ mod test {
         // Detent 3: fast (< 55ms), streak=3 -> 4x in the same single report
         assert_eq!(
             state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, true, at(1_080), &config),
-            MouseAction::SendReport
+            MouseAction::SendReport(MouseReport {
+                buttons: 0,
+                x: 0,
+                y: 0,
+                wheel: 4,
+                pan: 0,
+            })
         );
         assert_eq!(state.report.wheel, 4);
         assert_eq!(
@@ -1218,7 +1291,13 @@ mod test {
         // Detent 4: brisk (55ms <= dt < 110ms), streak=4 -> 2x
         assert_eq!(
             state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, true, at(1_160), &config),
-            MouseAction::SendReport
+            MouseAction::SendReport(MouseReport {
+                buttons: 0,
+                x: 0,
+                y: 0,
+                wheel: 2,
+                pan: 0,
+            })
         );
         assert_eq!(state.report.wheel, 2);
         assert_eq!(
@@ -1229,7 +1308,13 @@ mod test {
         // Detent 5: direction reversal immediately resets streak -> 1x (negative for WheelUp)
         assert_eq!(
             state.process_for_pos_at(HidKeyCode::MouseWheelUp, true, true, at(1_190), &config),
-            MouseAction::SendReport
+            MouseAction::SendReport(MouseReport {
+                buttons: 0,
+                x: 0,
+                y: 0,
+                wheel: -1,
+                pan: 0,
+            })
         );
         assert_eq!(state.report.wheel, -1);
         assert_eq!(
@@ -1240,7 +1325,13 @@ mod test {
         // Detent 6: pause >= 110ms resets streak -> 1x
         assert_eq!(
             state.process_for_pos_at(HidKeyCode::MouseWheelUp, true, true, at(1_300), &config),
-            MouseAction::SendReport
+            MouseAction::SendReport(MouseReport {
+                buttons: 0,
+                x: 0,
+                y: 0,
+                wheel: -1,
+                pan: 0,
+            })
         );
         assert_eq!(state.report.wheel, -1);
         assert_eq!(
@@ -1251,7 +1342,13 @@ mod test {
         // Horizontal wheel pan also accelerates on fast encoder ticks
         assert_eq!(
             state.process_for_pos_at(HidKeyCode::MouseWheelRight, true, true, at(2_000), &config),
-            MouseAction::SendReport
+            MouseAction::SendReport(MouseReport {
+                buttons: 0,
+                x: 0,
+                y: 0,
+                wheel: 0,
+                pan: 1,
+            })
         );
         assert_eq!(state.report.pan, 1);
         state.process_for_pos_at(HidKeyCode::MouseWheelRight, false, true, at(2_005), &config);
@@ -1272,7 +1369,13 @@ mod test {
         for t in [1_000, 1_020, 1_040, 1_060] {
             assert_eq!(
                 state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, false, at(t), &config),
-                MouseAction::SendReport
+                MouseAction::SendReport(MouseReport {
+                    buttons: 0,
+                    x: 0,
+                    y: 0,
+                    wheel: 1,
+                    pan: 0,
+                })
             );
             assert_eq!(state.report.wheel, 1);
             assert_eq!(
@@ -1285,12 +1388,24 @@ mod test {
         // Buttons and movement keys are unaffected even if is_encoder is true.
         assert_eq!(
             state.process_for_pos_at(HidKeyCode::MouseBtn1, true, true, at(2_000), &config),
-            MouseAction::SendReport
+            MouseAction::SendReport(MouseReport {
+                buttons: 1,
+                x: 0,
+                y: 0,
+                wheel: 0,
+                pan: 0,
+            })
         );
         assert_eq!(state.report.buttons, 1);
         assert_eq!(
             state.process_for_pos_at(HidKeyCode::MouseBtn1, false, true, at(2_005), &config),
-            MouseAction::SendReport
+            MouseAction::SendReport(MouseReport {
+                buttons: 0,
+                x: 0,
+                y: 0,
+                wheel: 0,
+                pan: 0,
+            })
         );
         assert_eq!(state.report.buttons, 0);
 
@@ -1301,8 +1416,125 @@ mod test {
         };
         assert_eq!(
             state.process_for_pos_at(HidKeyCode::MouseRight, true, true, at(2_010), &config),
-            MouseAction::SendReport
+            MouseAction::SendReport(MouseReport {
+                buttons: 0,
+                x: expected_move,
+                y: 0,
+                wheel: 0,
+                pan: 0,
+            })
         );
         assert_eq!(state.report.x, expected_move);
+    }
+
+    #[test]
+    fn button_during_encoder_hold_never_reemits_stale_wheel_and_encoder_accel_is_axis_isolated() {
+        let mut state = MouseState::new();
+        let config = default_config();
+        let at = Instant::from_millis;
+
+        // Ramp encoder to 4x (wheel = 4) and leave it in its 5ms hold window.
+        state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, true, at(1_000), &config);
+        state.process_for_pos_at(HidKeyCode::MouseWheelDown, false, true, at(1_005), &config);
+        state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, true, at(1_030), &config);
+        state.process_for_pos_at(HidKeyCode::MouseWheelDown, false, true, at(1_035), &config);
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, true, at(1_060), &config),
+            MouseAction::SendReport(MouseReport {
+                buttons: 0,
+                x: 0,
+                y: 0,
+                wheel: 4,
+                pan: 0,
+            })
+        );
+
+        // Button press & release during the 5ms encoder hold window must emit zero relative axes.
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseBtn1, true, false, at(1_062), &config),
+            MouseAction::SendReport(MouseReport {
+                buttons: 1,
+                x: 0,
+                y: 0,
+                wheel: 0,
+                pan: 0,
+            })
+        );
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseBtn1, false, false, at(1_064), &config),
+            MouseAction::SendReport(MouseReport {
+                buttons: 0,
+                x: 0,
+                y: 0,
+                wheel: 0,
+                pan: 0,
+            })
+        );
+        state.process_for_pos_at(HidKeyCode::MouseWheelDown, false, true, at(1_065), &config);
+
+        // Encoder vertical accel must NOT multiply a simultaneously held horizontal pan key.
+        let mut state = MouseState::new();
+        state.process_for_pos_at(HidKeyCode::MouseWheelRight, true, false, at(2_000), &config);
+        assert_eq!(state.report.pan, 1);
+        state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, true, at(2_010), &config);
+        state.process_for_pos_at(HidKeyCode::MouseWheelDown, false, true, at(2_015), &config);
+        state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, true, at(2_040), &config);
+        state.process_for_pos_at(HidKeyCode::MouseWheelDown, false, true, at(2_045), &config);
+        let action = state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, true, at(2_070), &config);
+        assert!(matches!(action, MouseAction::SendReport(_)));
+        assert_eq!(state.report.wheel, 4);
+        assert_eq!(state.report.pan, 1, "orthogonal pan axis must not be multiplied by vertical encoder accel");
+
+        // Encoder detent while another key already holds the same direction must still emit a report.
+        let mut state = MouseState::new();
+        assert!(matches!(
+            state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, false, at(3_000), &config),
+            MouseAction::SendReport(r) if r.wheel == 1
+        ));
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, true, at(3_010), &config),
+            MouseAction::SendReport(MouseReport {
+                buttons: 0,
+                x: 0,
+                y: 0,
+                wheel: 1,
+                pan: 0,
+            })
+        );
+
+        // Large wheel_delta * 4x clamps to i8::MIN..=i8::MAX.
+        let mut high_cfg = default_config();
+        high_cfg.wheel_delta = 100;
+        high_cfg.wheel_max = 100;
+        let mut state = MouseState::new();
+        state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, true, at(4_000), &config);
+        state.process_for_pos_at(HidKeyCode::MouseWheelDown, false, true, at(4_005), &config);
+        state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, true, at(4_030), &config);
+        state.process_for_pos_at(HidKeyCode::MouseWheelDown, false, true, at(4_035), &config);
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseWheelDown, true, true, at(4_060), &high_cfg),
+            MouseAction::SendReport(MouseReport {
+                buttons: 0,
+                x: 0,
+                y: 0,
+                wheel: i8::MAX as i16,
+                pan: 0,
+            })
+        );
+        state.process_for_pos_at(HidKeyCode::MouseWheelDown, false, true, at(4_065), &high_cfg);
+        state.process_for_pos_at(HidKeyCode::MouseWheelUp, true, true, at(4_100), &high_cfg);
+        state.process_for_pos_at(HidKeyCode::MouseWheelUp, false, true, at(4_105), &high_cfg);
+        state.process_for_pos_at(HidKeyCode::MouseWheelUp, true, true, at(4_130), &high_cfg);
+        state.process_for_pos_at(HidKeyCode::MouseWheelUp, false, true, at(4_135), &high_cfg);
+        assert_eq!(
+            state.process_for_pos_at(HidKeyCode::MouseWheelUp, true, true, at(4_160), &high_cfg),
+            MouseAction::SendReport(MouseReport {
+                buttons: 0,
+                x: 0,
+                y: 0,
+                wheel: i8::MIN as i16,
+                pan: 0,
+            })
+        );
     }
 }

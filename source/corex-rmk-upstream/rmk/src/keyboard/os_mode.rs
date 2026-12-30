@@ -6,7 +6,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-use rmk_types::connection::{ConnectionStatus, ConnectionType};
+use rmk_types::connection::{ConnectionStatus, ConnectionType, UsbState};
 use rmk_types::keycode::HidKeyCode;
 use rmk_types::modifier::ModifierCombination;
 
@@ -43,8 +43,18 @@ static SLOT_OVERRIDE: [AtomicU8; 9] = [
 
 /// Map a [`ConnectionStatus`] snapshot to its override slot index:
 /// `0..8` for BLE profiles `0..7`, `8` for USB.
+///
+/// When neither transport is active (`decide_active() == None`) and USB is
+/// physically disabled (unplugged), target the active BLE profile instead of
+/// falling back to `preferred == Usb` so manual overrides during BLE reconnect
+/// do not clobber the USB slot.
 fn slot_index(status: ConnectionStatus) -> Option<usize> {
-    match status.decide_active().unwrap_or(status.preferred) {
+    let transport = match status.decide_active() {
+        Some(t) => t,
+        None if status.usb == UsbState::Disabled => ConnectionType::Ble,
+        None => status.preferred,
+    };
+    match transport {
         ConnectionType::Usb => Some(8),
         ConnectionType::Ble => {
             let profile = status.ble.profile as usize;
@@ -80,7 +90,7 @@ pub fn reset_config() {
 /// (USB or active BLE profile) and return the resulting [`OsMode`].
 pub fn toggle_current_slot() -> OsMode {
     let status = crate::state::current_connection_status();
-    let next = match current_os_mode() {
+    let next = match current_os_mode_for_status(status) {
         OsMode::Mac => OsMode::Windows,
         OsMode::Windows => OsMode::Mac,
     };
@@ -131,10 +141,7 @@ pub fn resolve_os_mode(status: ConnectionStatus, usb_is_mac: bool, ble_mac_profi
     }
 }
 
-/// Return the [`OsMode`] corresponding to the current connection status,
-/// honoring any per-slot manual override before falling back to automatic detection.
-pub fn current_os_mode() -> OsMode {
-    let status = crate::state::current_connection_status();
+fn current_os_mode_for_status(status: ConnectionStatus) -> OsMode {
     if let Some(idx) = slot_index(status) {
         match SLOT_OVERRIDE[idx].load(Ordering::Acquire) {
             OVERRIDE_MAC => return OsMode::Mac,
@@ -145,6 +152,12 @@ pub fn current_os_mode() -> OsMode {
     let usb_is_mac = USB_IS_MAC.load(Ordering::Acquire);
     let ble_mask = BLE_MAC_PROFILE_MASK.load(Ordering::Acquire);
     resolve_os_mode(status, usb_is_mac, ble_mask)
+}
+
+/// Return the [`OsMode`] corresponding to the current connection status,
+/// honoring any per-slot manual override before falling back to automatic detection.
+pub fn current_os_mode() -> OsMode {
+    current_os_mode_for_status(crate::state::current_connection_status())
 }
 
 /// Swap `LCtrl <-> LGui` and `RCtrl <-> RGui`, preserving Shift and Alt bits.
@@ -172,11 +185,13 @@ pub fn translate_modifiers(mods: ModifierCombination) -> ModifierCombination {
     translate_modifiers_for_mode(current_os_mode(), mods)
 }
 
-/// Translate a `(HidKeyCode, ModifierCombination)` pair for an explicit [`OsMode`].
-pub fn translate_hid_for_mode(
+/// Translate a `(HidKeyCode, ModifierCombination)` pair for an explicit [`OsMode`],
+/// taking already-held (post-translation) physical modifiers into account.
+pub fn translate_hid_for_mode_with_held(
     mode: OsMode,
     key: HidKeyCode,
     mods: ModifierCombination,
+    held_translated_mods: ModifierCombination,
 ) -> (HidKeyCode, ModifierCombination) {
     if mode == OsMode::Windows {
         return (key, mods);
@@ -215,6 +230,22 @@ pub fn translate_hid_for_mode(
 
     if matches!(key, HidKeyCode::Home | HidKeyCode::End) {
         if no_non_shift_mods {
+            let held_alt_or_ctrl = held_translated_mods.left_alt()
+                || held_translated_mods.right_alt()
+                || held_translated_mods.left_ctrl()
+                || held_translated_mods.right_ctrl();
+            if held_alt_or_ctrl || (held_translated_mods.right_gui() && !held_translated_mods.left_gui()) {
+                return (key, mods);
+            }
+            if held_translated_mods.left_gui() {
+                // Physical LCtrl (already translated to LGui in Mac mode) + Home/End -> Cmd+Up/Down.
+                let target = if key == HidKeyCode::Home {
+                    HidKeyCode::Up
+                } else {
+                    HidKeyCode::Down
+                };
+                return (target, mods);
+            }
             let target = if key == HidKeyCode::Home {
                 HidKeyCode::Left
             } else {
@@ -290,9 +321,28 @@ pub fn translate_hid_for_mode(
     (key, swap_ctrl_gui(mods))
 }
 
+/// Translate a `(HidKeyCode, ModifierCombination)` pair for an explicit [`OsMode`].
+pub fn translate_hid_for_mode(
+    mode: OsMode,
+    key: HidKeyCode,
+    mods: ModifierCombination,
+) -> (HidKeyCode, ModifierCombination) {
+    translate_hid_for_mode_with_held(mode, key, mods, ModifierCombination::new())
+}
+
+/// Translate a `(HidKeyCode, ModifierCombination)` pair for [`current_os_mode`],
+/// accounting for already-held (post-translation) physical modifiers.
+pub fn translate_hid_with_held(
+    key: HidKeyCode,
+    mods: ModifierCombination,
+    held_translated_mods: ModifierCombination,
+) -> (HidKeyCode, ModifierCombination) {
+    translate_hid_for_mode_with_held(current_os_mode(), key, mods, held_translated_mods)
+}
+
 /// Translate a `(HidKeyCode, ModifierCombination)` pair for [`current_os_mode`].
 pub fn translate_hid(key: HidKeyCode, mods: ModifierCombination) -> (HidKeyCode, ModifierCombination) {
-    translate_hid_for_mode(current_os_mode(), key, mods)
+    translate_hid_with_held(key, mods, ModifierCombination::new())
 }
 
 #[cfg(test)]
@@ -974,6 +1024,114 @@ mod tests {
         assert_eq!(current_os_mode(), OsMode::Mac);
         reset_config();
         assert_eq!(current_os_mode(), OsMode::Windows);
+        crate::state::CONNECTION_STATUS.lock(|c| c.set(ConnectionStatus::default()));
+    }
+
+    #[test]
+    fn translate_hid_with_held_mac_home_end_respects_physical_modifiers() {
+        let empty = ModifierCombination::new();
+
+        // Physical LCtrl held (already translated to LGui) -> Home/End become Up/Down (Cmd+Up/Down)
+        assert_eq!(
+            translate_hid_for_mode_with_held(OsMode::Mac, HidKeyCode::Home, empty, ModifierCombination::LGUI),
+            (HidKeyCode::Up, empty)
+        );
+        assert_eq!(
+            translate_hid_for_mode_with_held(OsMode::Mac, HidKeyCode::End, empty, ModifierCombination::LGUI),
+            (HidKeyCode::Down, empty)
+        );
+        assert_eq!(
+            translate_hid_for_mode_with_held(
+                OsMode::Mac,
+                HidKeyCode::Home,
+                empty,
+                ModifierCombination::LGUI | ModifierCombination::LSHIFT
+            ),
+            (HidKeyCode::Up, empty)
+        );
+        assert_eq!(
+            translate_hid_for_mode_with_held(
+                OsMode::Mac,
+                HidKeyCode::End,
+                ModifierCombination::LSHIFT,
+                ModifierCombination::LGUI
+            ),
+            (HidKeyCode::Down, ModifierCombination::LSHIFT)
+        );
+
+        // Physical LAlt/RAlt or LGui->LCtrl/RGui->RCtrl held -> Home/End left untouched (no Cmd+Left!)
+        for held in [
+            ModifierCombination::LALT,
+            ModifierCombination::RALT,
+            ModifierCombination::LCTRL,
+            ModifierCombination::RCTRL,
+            ModifierCombination::LGUI | ModifierCombination::LALT,
+            ModifierCombination::LGUI | ModifierCombination::LCTRL,
+            ModifierCombination::RGUI,
+        ] {
+            assert_eq!(
+                translate_hid_for_mode_with_held(OsMode::Mac, HidKeyCode::Home, empty, held),
+                (HidKeyCode::Home, empty),
+                "Home with held {:?} should stay untouched",
+                held
+            );
+            assert_eq!(
+                translate_hid_for_mode_with_held(OsMode::Mac, HidKeyCode::End, empty, held),
+                (HidKeyCode::End, empty),
+                "End with held {:?} should stay untouched",
+                held
+            );
+        }
+
+        // Physical Shift only (no non-shift mods held) -> still converts Home/End to Cmd+Left/Right
+        assert_eq!(
+            translate_hid_for_mode_with_held(OsMode::Mac, HidKeyCode::Home, empty, ModifierCombination::LSHIFT),
+            (HidKeyCode::Left, ModifierCombination::LGUI)
+        );
+        assert_eq!(
+            translate_hid_for_mode_with_held(OsMode::Mac, HidKeyCode::End, empty, ModifierCombination::RSHIFT),
+            (HidKeyCode::Right, ModifierCombination::LGUI)
+        );
+
+        // Windows mode always passes through untouched
+        assert_eq!(
+            translate_hid_for_mode_with_held(OsMode::Windows, HidKeyCode::Home, empty, ModifierCombination::LGUI),
+            (HidKeyCode::Home, empty)
+        );
+    }
+
+    #[test]
+    fn slot_override_targets_ble_profile_when_disconnected_and_usb_disabled() {
+        let _lock = config_lock().lock().unwrap();
+        let _reset = ConfigResetGuard;
+        reset_config();
+        crate::state::CONNECTION_STATUS.lock(|c| c.set(ConnectionStatus::default()));
+
+        // Auto config: USB = Mac, BLE 0 = Mac, BLE 1..7 = Windows.
+        // Default preferred = Usb, USB is unplugged (Disabled), BLE profile 1 is reconnecting (Inactive).
+        configure(OsMode::Mac, 1 << 0);
+        crate::state::set_usb_state(UsbState::Disabled);
+        crate::state::set_preferred_connection(ConnectionType::Usb);
+        crate::state::set_ble_profile(1);
+        crate::state::set_ble_state(BleState::Inactive);
+
+        assert_eq!(slot_index(crate::state::current_connection_status()), Some(1));
+
+        // Forcing Win / Mac / toggling while BLE profile 1 reconnects must write BLE slot 1, NEVER USB slot 8!
+        set_current_slot_win();
+        assert_eq!(SLOT_OVERRIDE[1].load(Ordering::Acquire), OVERRIDE_WIN);
+        assert_eq!(SLOT_OVERRIDE[8].load(Ordering::Acquire), OVERRIDE_AUTO);
+
+        // Toggling from ForceWin flips slot 1 to ForceMac, still leaving USB slot 8 untouched.
+        assert_eq!(toggle_current_slot(), OsMode::Mac);
+        assert_eq!(SLOT_OVERRIDE[1].load(Ordering::Acquire), OVERRIDE_MAC);
+        assert_eq!(SLOT_OVERRIDE[8].load(Ordering::Acquire), OVERRIDE_AUTO);
+
+        // Connecting USB later still uses USB's Auto mode (Mac), uncorrupted by BLE reconnect overrides.
+        crate::state::set_usb_state(UsbState::Configured);
+        assert_eq!(current_os_mode(), OsMode::Mac);
+
+        reset_config();
         crate::state::CONNECTION_STATUS.lock(|c| c.set(ConnectionStatus::default()));
     }
 }

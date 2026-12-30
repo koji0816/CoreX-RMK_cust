@@ -33,7 +33,7 @@ const REPEAT_COOLDOWN_MS: u64 = 160;
 /// Minimum quiet pause (low travel or poll gap) before re-arming a repeat flick.
 const QUIET_GAP_MS: u64 = 45;
 /// Maximum L1 motion per frame (`|x| + |y|`) considered quiet during cooldown.
-const QUIET_TRAVEL_MAX: i32 = 3;
+const QUIET_TRAVEL_MAX: i32 = 1;
 
 /// Repeatable flick recognizer with quiet-gap cooldown. Slow drift and ambiguous
 /// diagonals do not fire; consecutive flicks require both `>= 160ms` cooldown and
@@ -75,8 +75,11 @@ impl Recognizer {
                 let start = *self.quiet_since.get_or_insert(now_ms);
                 now_ms.saturating_sub(start) >= QUIET_GAP_MS
             } else {
+                let elapsed_quiet = self
+                    .quiet_since
+                    .is_some_and(|start| now_ms.saturating_sub(start) >= QUIET_GAP_MS);
                 self.quiet_since = None;
-                false
+                elapsed_quiet
             };
             if quiet_by_gap || quiet_by_low_travel {
                 self.quiet_satisfied = true;
@@ -94,9 +97,6 @@ impl Recognizer {
                 }
                 self.window = Some(now_ms);
             } else {
-                if travel > QUIET_TRAVEL_MAX {
-                    self.quiet_satisfied = false;
-                }
                 return None;
             }
         } else {
@@ -188,8 +188,12 @@ pub(crate) const POST_GESTURE_SUPPRESS_MS: u64 = 60;
 const TAP_MAX_TRAVEL: u32 = 16;
 /// Maximum hold duration (ms) for a quick tap on `User28`.
 const TAP_MAX_DURATION_MS: u64 = 220;
-/// Auto-mouse layer index used for default tap-to-MB3 fallback.
-const AML_FALLBACK_LAYER: u8 = 2;
+
+/// Layers where an unassigned gesture tap cell falls back to `MouseBtn3`
+/// (AML L2, Scroll L3, and Sniper L7).
+fn is_mb3_fallback_layer(layer: u8) -> bool {
+    matches!(layer, 2 | 3 | 7)
+}
 
 struct Session {
     owner: KeyboardEventPos,
@@ -357,7 +361,8 @@ pub(crate) fn action(keymap: &KeyMap<'_>, action: Action, event: KeyboardEvent) 
                 | KeyAction::Single(Action::No)
                 | KeyAction::Tap(Action::No)
         ) {
-            if keymap.is_layer_active(AML_FALLBACK_LAYER) && keymap.active_layer() == AML_FALLBACK_LAYER {
+            let active = keymap.active_layer();
+            if is_mb3_fallback_layer(active) && keymap.is_layer_active(active) {
                 Some((HidKeyCode::MouseBtn3, ModifierCombination::new()))
             } else {
                 None
@@ -592,25 +597,57 @@ mod tests {
         // Once a >= 45ms poll gap occurs after >= 160ms, a fresh flick fires.
         assert_eq!(coasting.motion(80, 0, 300 + 45), Some(Direction::Right));
 
-        // 2. Poll gap >= 45ms alone is NOT enough if cooldown < 160ms.
+        // 2. Poll gap >= 45ms before 160ms still waits for cooldown, but stays latched
+        //    so a legitimate 2nd flick re-arms cleanly at >= 160ms instead of dropping.
         let mut too_soon = Recognizer::new(80);
         assert_eq!(too_soon.motion(80, 0, 0), Some(Direction::Right));
         assert_eq!(too_soon.motion(80, 0, 100), None);
-        // After that premature fast frame at t=100, continuous motion at t=160 still stays blocked.
         assert_eq!(too_soon.motion(80, 0, 120), None);
         assert_eq!(too_soon.motion(80, 0, 140), None);
-        assert_eq!(too_soon.motion(80, 0, 160), None);
-        // Pausing >= 45ms after t=160 re-arms cleanly.
-        assert_eq!(too_soon.motion(-80, 0, 205), Some(Direction::Left));
+        assert_eq!(too_soon.motion(80, 0, 160), Some(Direction::Right));
 
-        // 3. Sustained low-travel (|x| + |y| <= 3 for >= 45ms) satisfies quiet gap.
+        // 3. Sustained low-travel (|x| + |y| <= 1 for >= 45ms) satisfies quiet gap.
         let mut low_travel = Recognizer::new(80);
         assert_eq!(low_travel.motion(0, -80, 10), Some(Direction::Up));
         for t in [25, 40, 55, 70, 85, 100, 115, 130, 145, 160, 170] {
-            assert_eq!(low_travel.motion(1, -1, t), None);
+            assert_eq!(low_travel.motion(0, -1, t), None);
         }
         // Cooldown (170 - 10 = 160) & quiet gap (70 - 25 = 45) satisfied -> re-armed at t=170.
         assert_eq!(low_travel.motion(0, 80, 185), Some(Direction::Down));
+    }
+
+    #[test]
+    fn slow_continuous_rolling_never_auto_repeats_and_boundary_second_flicks_fire() {
+        // Trace A: slow continuous rolling at (3, 0) or (2, 0) per 10ms with User31 threshold=40
+        // must fire once and never auto-repeat without stopping.
+        for dx in [2i16, 3] {
+            let mut slow = Recognizer::new(40);
+            let mut fires = 0u32;
+            for step in 0..100u64 {
+                if slow.motion(dx, 0, step * 10).is_some() {
+                    fires += 1;
+                }
+            }
+            assert_eq!(fires, 1, "continuous dx={} roll must fire only once", dx);
+        }
+
+        // Trace B: 2nd flick starting at t=150ms after a full 150ms stop re-arms at t=160ms.
+        let mut boundary = Recognizer::new(80);
+        assert_eq!(boundary.motion(80, 0, 0), Some(Direction::Right));
+        assert_eq!(boundary.motion(25, 0, 150), None); // quiet gap satisfied, cooldown not yet elapsed
+        assert_eq!(boundary.motion(30, 0, 160), None); // re-arms at 160ms with x=30
+        assert_eq!(boundary.motion(30, 0, 170), None); // x=60
+        assert_eq!(boundary.motion(25, 0, 180), Some(Direction::Right)); // x=85 >= 80
+
+        // Trace C: combined low-travel + stop gap (180 - 130 = 50ms >= 45ms, poll_gap = 30ms < 45ms).
+        let mut combined = Recognizer::new(80);
+        assert_eq!(combined.motion(80, 0, 0), Some(Direction::Right));
+        for t in [20, 40, 60, 80, 100, 120] {
+            assert_eq!(combined.motion(10, 0, t), None);
+        }
+        assert_eq!(combined.motion(1, 0, 130), None); // starts quiet_since = 130
+        assert_eq!(combined.motion(0, 1, 150), None); // stays quiet (travel = 1)
+        assert_eq!(combined.motion(80, 0, 180), Some(Direction::Right)); // 180 - 130 = 50 >= 45
     }
 
     #[cfg(not(feature = "_no_usb"))]
@@ -774,7 +811,7 @@ mod tests {
         SHORTCUTS.clear();
         cancel();
 
-        let mut layers = [[[KeyAction::No; 7]; 4]; 7];
+        let mut layers = [[[KeyAction::No; 7]; 4]; 9];
         // Raytac/Minew gesture slots
         layers[5][0][6] = crate::k!(Up);
         layers[5][1][6] = crate::k!(Down);
@@ -782,7 +819,7 @@ mod tests {
         layers[6][0][6] = crate::k!(Right);
         layers[6][1][6] = KeyAction::Single(Action::User(30));
 
-        let mut data = KeymapData::<4, 7, 7>::new(layers);
+        let mut data = KeymapData::<4, 7, 9>::new(layers);
         let mut behavior = BehaviorConfig::default();
         let positional = PositionalConfig::<4, 7>::default();
         let keymap = block_on(KeyMap::new(&mut data, &mut behavior, &positional));
@@ -804,16 +841,38 @@ mod tests {
             assert!(SHORTCUTS.try_receive().is_err());
             assert!(!is_suppressing_motion());
 
-            // 2. Tap while AML Layer 2 is active with (6, 3, 6) == No: falls back to MouseBtn3, no suppress.
+            // 2. Tap while AML L2, Scroll L3, or Sniper L7 is active with (6, 3, 6) == No:
+            //    falls back to MouseBtn3 with no suppress.
+            for fallback_layer in [2u8, 3, 7] {
+                keymap.activate_layer(fallback_layer);
+                action(&keymap, Action::User(28), press);
+                assert!(consume_motion(&keymap, 4, -3)); // moved = 7 < 16
+                Timer::after_millis(50).await; // < 220ms
+                release(rel);
+                let tap = SHORTCUTS
+                    .try_receive()
+                    .unwrap_or_else(|_| panic!("expected MouseBtn3 tap fallback on layer {}", fallback_layer));
+                assert_eq!(tap.key, HidKeyCode::MouseBtn3);
+                assert_eq!(tap.modifiers, ModifierCombination::new());
+                assert!(!is_suppressing_motion());
+                keymap.deactivate_layer(fallback_layer);
+            }
+
+            // Non-pointing layers (e.g. L1 Numbers, L8 Caret) do NOT trigger MB3 fallback.
+            for non_fallback_layer in [1u8, 8] {
+                keymap.activate_layer(non_fallback_layer);
+                action(&keymap, Action::User(28), press);
+                release(rel);
+                assert!(
+                    SHORTCUTS.try_receive().is_err(),
+                    "layer {} must not trigger MouseBtn3 fallback",
+                    non_fallback_layer
+                );
+                keymap.deactivate_layer(non_fallback_layer);
+            }
+
+            // Re-activate Layer 2 for the movement/duration cancellation checks below.
             keymap.activate_layer(2);
-            action(&keymap, Action::User(28), press);
-            assert!(consume_motion(&keymap, 4, -3)); // moved = 7 < 16
-            Timer::after_millis(50).await; // < 220ms
-            release(rel);
-            let tap = SHORTCUTS.try_receive().expect("expected AML MouseBtn3 tap fallback");
-            assert_eq!(tap.key, HidKeyCode::MouseBtn3);
-            assert_eq!(tap.modifiers, ModifierCombination::new());
-            assert!(!is_suppressing_motion());
 
             // 3. Movement >= 16 cancels tap and arms 60ms suppress.
             action(&keymap, Action::User(28), press);
